@@ -25,6 +25,7 @@ import { DEFAULT_LABEL_EXTRAS, type LabelExtrasConfig } from './labelExtras';
 import {
   compressDataUrl,
   inferMimeType,
+  MAX_AD_CHUNKS,
   MAX_LABEL_CHUNKS,
   MAX_PRODUCT_CHUNKS,
   MAX_THUMB_CHARS,
@@ -38,6 +39,7 @@ export interface CloudCustomTemplate {
   category: 'subidas';
   labelSrc: string | null;
   productSrc: string | null;
+  adSrc?: string | null;
   thumbDataUrl?: string;
   labelWIn: number;
   labelHIn: number;
@@ -50,6 +52,7 @@ export interface CloudCustomTemplate {
 export interface CloudBuiltinOverride {
   labelSrc?: string | null;
   productSrc?: string | null;
+  adSrc?: string | null;
   labelWIn?: number;
   labelHIn?: number;
   extras?: LabelExtrasConfig;
@@ -151,17 +154,18 @@ async function fetchAssetsMap(
   ownerId: string,
   parentCollection: 'templates' | 'builtinOverrides',
   templateId: string
-): Promise<{ labelSrc: string | null; productSrc: string | null }> {
+): Promise<{ labelSrc: string | null; productSrc: string | null; adSrc: string | null }> {
   const assetsPath = `users/${ownerId}/${parentCollection}/${templateId}/assets`;
   try {
     const q = query(
       collection(db, 'users', ownerId, parentCollection, templateId, 'assets'),
       where('ownerId', '==', ownerId),
-      limit(24)
+      limit(36)
     );
     const snap = await getDocs(q);
     const labelChunks: { index: number; data: string }[] = [];
     const productChunks: { index: number; data: string }[] = [];
+    const adChunks: { index: number; data: string }[] = [];
 
     snap.forEach((docSnap) => {
       const d = docSnap.data();
@@ -169,15 +173,19 @@ async function fetchAssetsMap(
         labelChunks.push({ index: d.index, data: d.data });
       } else if (d.kind === 'product' && typeof d.data === 'string' && typeof d.index === 'number') {
         productChunks.push({ index: d.index, data: d.data });
+      } else if (d.kind === 'ad' && typeof d.data === 'string' && typeof d.index === 'number') {
+        adChunks.push({ index: d.index, data: d.data });
       }
     });
 
     labelChunks.sort((a, b) => a.index - b.index);
     productChunks.sort((a, b) => a.index - b.index);
+    adChunks.sort((a, b) => a.index - b.index);
 
     return {
       labelSrc: labelChunks.length > 0 ? labelChunks.map((c) => c.data).join('') : null,
       productSrc: productChunks.length > 0 ? productChunks.map((c) => c.data).join('') : null,
+      adSrc: adChunks.length > 0 ? adChunks.map((c) => c.data).join('') : null,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, assetsPath);
@@ -204,6 +212,7 @@ export async function loadCloudCustomTemplates(ownerId: string): Promise<CloudCu
         category: 'subidas',
         labelSrc: null,
         productSrc: null,
+        adSrc: null,
         thumbDataUrl: typeof d.thumbDataUrl === 'string' ? d.thumbDataUrl : '',
         labelWIn: clamp(Number(d.labelWIn ?? 4), 0.5, 12),
         labelHIn: clamp(Number(d.labelHIn ?? 2), 0.5, 18),
@@ -220,6 +229,7 @@ export async function loadCloudCustomTemplates(ownerId: string): Promise<CloudCu
         const assets = await fetchAssetsMap(ownerId, 'templates', item.id);
         item.labelSrc = assets.labelSrc;
         item.productSrc = assets.productSrc;
+        item.adSrc = assets.adSrc;
       })
     );
 
@@ -237,6 +247,7 @@ export async function createCloudCustomTemplate(
     subtitle: string;
     labelSrc: string | null;
     productSrc: string | null;
+    adSrc?: string | null;
     thumbDataUrl?: string;
     labelWIn: number;
     labelHIn: number;
@@ -250,6 +261,7 @@ export async function createCloudCustomTemplate(
 
   let labelDataUrl = input.labelSrc;
   let productDataUrl = input.productSrc;
+  let adDataUrl = input.adSrc ?? null;
   let thumb = (input.thumbDataUrl || '').slice(0, MAX_THUMB_CHARS);
   let natW = input.naturalWidth || 1200;
   let natH = input.naturalHeight || 600;
@@ -275,14 +287,23 @@ export async function createCloudCustomTemplate(
     if (!thumb) thumb = compressed.thumbDataUrl;
   }
 
+  if (adDataUrl && adDataUrl.length > MAX_AD_CHUNKS * 200_000) {
+    const compressed = await compressDataUrl(adDataUrl, 'ad');
+    adDataUrl = compressed.dataUrl;
+  }
+
   const labelChunks = labelDataUrl ? splitIntoChunks(labelDataUrl) : [];
   const productChunks = productDataUrl ? splitIntoChunks(productDataUrl) : [];
+  const adChunks = adDataUrl ? splitIntoChunks(adDataUrl) : [];
 
   if (labelChunks.length > MAX_LABEL_CHUNKS) {
     throw new Error('La etiqueta comprimida excede el tamaño máximo permitido.');
   }
   if (productChunks.length > MAX_PRODUCT_CHUNKS) {
     throw new Error('La foto del producto comprimida excede el tamaño máximo permitido.');
+  }
+  if (adChunks.length > MAX_AD_CHUNKS) {
+    throw new Error('La imagen de publicidad comprimida excede el tamaño máximo permitido.');
   }
 
   const extras = sanitizeExtras(input.extras);
@@ -307,8 +328,10 @@ export async function createCloudCustomTemplate(
       naturalHeight: clamp(Math.round(natH), 1, 20000),
       hasLabel: labelChunks.length > 0,
       hasProduct: productChunks.length > 0,
+      hasAd: adChunks.length > 0,
       labelChunkCount: labelChunks.length,
       productChunkCount: productChunks.length,
+      adChunkCount: adChunks.length,
       thumbDataUrl: thumb.slice(0, MAX_THUMB_CHARS),
       extras,
       updatedAt: serverTimestamp(),
@@ -325,9 +348,10 @@ export async function createCloudCustomTemplate(
       await updateDoc(tplRef, basePayload);
       await deleteExistingAssetChunksByKind(ownerId, 'templates', id, 'label');
       await deleteExistingAssetChunksByKind(ownerId, 'templates', id, 'product');
+      await deleteExistingAssetChunksByKind(ownerId, 'templates', id, 'ad');
     }
 
-    if (labelChunks.length > 0 || productChunks.length > 0) {
+    if (labelChunks.length > 0 || productChunks.length > 0 || adChunks.length > 0) {
       const gen = Date.now();
       const batch = writeBatch(db);
 
@@ -375,6 +399,28 @@ export async function createCloudCustomTemplate(
         });
       });
 
+      const adMime = adDataUrl ? inferMimeType(adDataUrl) : 'image/webp';
+      adChunks.forEach((chunk, index) => {
+        const chunkRef = doc(
+          db,
+          'users',
+          ownerId,
+          'templates',
+          id,
+          'assets',
+          `ad-${gen}-${index}`
+        );
+        batch.set(chunkRef, {
+          ownerId,
+          kind: 'ad',
+          index,
+          total: adChunks.length,
+          mimeType: adMime,
+          data: chunk,
+          createdAt: serverTimestamp(),
+        });
+      });
+
       try {
         await batch.commit();
       } catch (chunkErr) {
@@ -395,6 +441,7 @@ export async function createCloudCustomTemplate(
     category: 'subidas',
     labelSrc: labelDataUrl,
     productSrc: productDataUrl,
+    adSrc: adDataUrl,
     thumbDataUrl: thumb,
     labelWIn: safeW,
     labelHIn: safeH,
@@ -409,14 +456,14 @@ async function deleteExistingAssetChunksByKind(
   ownerId: string,
   parentCollection: 'templates' | 'builtinOverrides',
   templateId: string,
-  kind: 'label' | 'product'
+  kind: 'label' | 'product' | 'ad'
 ): Promise<void> {
   const path = `users/${ownerId}/${parentCollection}/${templateId}/assets`;
   try {
     const q = query(
       collection(db, 'users', ownerId, parentCollection, templateId, 'assets'),
       where('ownerId', '==', ownerId),
-      limit(24)
+      limit(36)
     );
     const snap = await getDocs(q);
     if (snap.empty) return;
@@ -443,6 +490,7 @@ export async function updateCloudCustomTemplate(
     subtitle: string;
     labelSrc: string | null;
     productSrc: string | null;
+    adSrc: string | null;
     thumbDataUrl: string;
     labelWIn: number;
     labelHIn: number;
@@ -569,6 +617,46 @@ export async function updateCloudCustomTemplate(
       }
     }
 
+    if ('adSrc' in patch) {
+      await deleteExistingAssetChunksByKind(ownerId, 'templates', templateId, 'ad');
+      if (patch.adSrc) {
+        let dataUrl = patch.adSrc;
+        if (dataUrl.length > MAX_AD_CHUNKS * 200_000) {
+          dataUrl = (await compressDataUrl(dataUrl, 'ad')).dataUrl;
+        }
+        const chunks = splitIntoChunks(dataUrl);
+        const mimeType = inferMimeType(dataUrl);
+        const gen = Date.now();
+        const batch = writeBatch(db);
+        chunks.forEach((chunk, index) => {
+          const chunkRef = doc(
+            db,
+            'users',
+            ownerId,
+            'templates',
+            templateId,
+            'assets',
+            `ad-${gen}-${index}`
+          );
+          batch.set(chunkRef, {
+            ownerId,
+            kind: 'ad',
+            index,
+            total: chunks.length,
+            mimeType,
+            data: chunk,
+            createdAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+        updatePayload.hasAd = true;
+        updatePayload.adChunkCount = chunks.length;
+      } else {
+        updatePayload.hasAd = false;
+        updatePayload.adChunkCount = 0;
+      }
+    }
+
     await updateDoc(doc(db, 'users', ownerId, 'templates', templateId), updatePayload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, tplPath);
@@ -584,7 +672,7 @@ export async function deleteCloudCustomTemplate(
     const q = query(
       collection(db, 'users', ownerId, 'templates', templateId, 'assets'),
       where('ownerId', '==', ownerId),
-      limit(24)
+      limit(36)
     );
     const snap = await getDocs(q);
     const batch = writeBatch(db);
@@ -638,6 +726,12 @@ export async function loadCloudPreferences(ownerId: string): Promise<CloudPrefer
         ov.productSrc = assets.productSrc;
       }
 
+      if (d.adRemoved) {
+        ov.adSrc = null;
+      } else if (d.hasCustomAd && assets.adSrc) {
+        ov.adSrc = assets.adSrc;
+      }
+
       if (typeof d.labelWIn === 'number' && d.labelWIn > 0) ov.labelWIn = d.labelWIn;
       if (typeof d.labelHIn === 'number' && d.labelHIn > 0) ov.labelHIn = d.labelHIn;
       if (d.hasExtras && d.extras) ov.extras = sanitizeExtras(d.extras);
@@ -676,6 +770,7 @@ export async function saveCloudBuiltinOverride(
   changedKeys: Partial<{
     labelSrc: boolean;
     productSrc: boolean;
+    adSrc: boolean;
   }>
 ): Promise<void> {
   const id = sanitizeId(templateId);
@@ -689,6 +784,7 @@ export async function saveCloudBuiltinOverride(
 
     let labelChunkCount = Number(existingData?.labelChunkCount ?? 0);
     let productChunkCount = Number(existingData?.productChunkCount ?? 0);
+    let adChunkCount = Number(existingData?.adChunkCount ?? 0);
 
     // Ensure parent doc exists before saving asset chunks if needed
     const payload = {
@@ -699,6 +795,9 @@ export async function saveCloudBuiltinOverride(
       hasCustomProduct: Boolean('productSrc' in fullOverride && fullOverride.productSrc),
       productRemoved: 'productSrc' in fullOverride && fullOverride.productSrc === null,
       productChunkCount,
+      hasCustomAd: Boolean('adSrc' in fullOverride && fullOverride.adSrc),
+      adRemoved: 'adSrc' in fullOverride && fullOverride.adSrc === null,
+      adChunkCount,
       labelWIn: typeof fullOverride.labelWIn === 'number' ? clamp(fullOverride.labelWIn, 0, 12) : 0,
       labelHIn: typeof fullOverride.labelHIn === 'number' ? clamp(fullOverride.labelHIn, 0, 18) : 0,
       hasExtras: Boolean(fullOverride.extras),
@@ -774,6 +873,38 @@ export async function saveCloudBuiltinOverride(
       }
     }
 
+    if (changedKeys.adSrc) {
+      await deleteExistingAssetChunksByKind(ownerId, 'builtinOverrides', id, 'ad');
+      if (fullOverride.adSrc) {
+        let dataUrl = fullOverride.adSrc;
+        if (dataUrl.length > MAX_AD_CHUNKS * 200_000) {
+          dataUrl = (await compressDataUrl(dataUrl, 'ad')).dataUrl;
+        }
+        const chunks = splitIntoChunks(dataUrl);
+        const mimeType = inferMimeType(dataUrl);
+        const gen = Date.now();
+        const batch = writeBatch(db);
+        chunks.forEach((chunk, index) => {
+          batch.set(
+            doc(db, 'users', ownerId, 'builtinOverrides', id, 'assets', `ad-${gen}-${index}`),
+            {
+              ownerId,
+              kind: 'ad',
+              index,
+              total: chunks.length,
+              mimeType,
+              data: chunk,
+              createdAt: serverTimestamp(),
+            }
+          );
+        });
+        await batch.commit();
+        adChunkCount = chunks.length;
+      } else {
+        adChunkCount = 0;
+      }
+    }
+
     await updateDoc(ref, {
       hasCustomLabel: payload.hasCustomLabel,
       labelRemoved: payload.labelRemoved,
@@ -781,6 +912,9 @@ export async function saveCloudBuiltinOverride(
       hasCustomProduct: payload.hasCustomProduct,
       productRemoved: payload.productRemoved,
       productChunkCount,
+      hasCustomAd: payload.hasCustomAd,
+      adRemoved: payload.adRemoved,
+      adChunkCount,
       labelWIn: payload.labelWIn,
       labelHIn: payload.labelHIn,
       hasExtras: payload.hasExtras,
@@ -802,7 +936,7 @@ export async function deleteCloudBuiltinOverride(
     const q = query(
       collection(db, 'users', ownerId, 'builtinOverrides', id, 'assets'),
       where('ownerId', '==', ownerId),
-      limit(24)
+      limit(36)
     );
     const snap = await getDocs(q);
     const batch = writeBatch(db);

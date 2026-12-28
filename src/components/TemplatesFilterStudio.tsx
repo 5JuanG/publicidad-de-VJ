@@ -49,6 +49,8 @@ import {
   updateCloudCustomTemplate,
 } from '../utils/templatesCloudStore';
 import { InsideExtrasSvg, LabelExtrasControls } from './LabelExtrasSvg';
+import type { CustomPromoProductInput } from '../utils/customPromoProducts';
+import type { VideoProductTemplateSeed } from './PromoVideoStudio';
 
 export interface LightboxAsset {
   id: string;
@@ -60,6 +62,10 @@ export interface LightboxAsset {
 
 interface TemplatesFilterStudioProps {
   onOpenLightbox: (asset: LightboxAsset) => void;
+  onCustomTemplatesChange?: (items: CustomPromoProductInput[]) => void;
+  onOpenInVideoPromo?: (templateId: string) => void;
+  videoProductSeeds?: VideoProductTemplateSeed[];
+  requestedTemplateSelection?: { templateId: string; nonce: number } | null;
 }
 
 type FilterCategory = 'todas' | 'pulmonar' | 'otros' | 'subidas';
@@ -72,6 +78,7 @@ interface CustomLabelTemplate {
   category: 'subidas';
   labelSrc: string | null;
   productSrc: string | null;
+  adSrc?: string | null;
   thumbDataUrl?: string;
   labelWIn: number;
   labelHIn: number;
@@ -84,6 +91,7 @@ interface CustomLabelTemplate {
 interface BuiltinTemplateOverride {
   labelSrc?: string | null;
   productSrc?: string | null;
+  adSrc?: string | null;
   labelWIn?: number;
   labelHIn?: number;
   extras?: LabelExtrasConfig;
@@ -1498,7 +1506,13 @@ function ImageTemplateImposer({
   );
 }
 
-export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioProps) {
+export function TemplatesFilterStudio({
+  onOpenLightbox,
+  onCustomTemplatesChange,
+  onOpenInVideoPromo,
+  videoProductSeeds = [],
+  requestedTemplateSelection = null,
+}: TemplatesFilterStudioProps) {
   const {
     user,
     authReady,
@@ -1518,6 +1532,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
   const [isMigratingLocal, setIsMigratingLocal] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncNoticeTemplateId, setSyncNoticeTemplateId] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>('todas');
@@ -1533,6 +1548,8 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
   const [uploadProductSrc, setUploadProductSrc] = useState<string | null>(null);
   const [uploadProductThumb, setUploadProductThumb] = useState<string>('');
   const [uploadProductBytes, setUploadProductBytes] = useState<number>(0);
+  const [uploadAdSrc, setUploadAdSrc] = useState<string | null>(null);
+  const [uploadAdBytes, setUploadAdBytes] = useState<number>(0);
   const [uploadNaturalDims, setUploadNaturalDims] = useState<{ w: number; h: number }>({
     w: 1200,
     h: 600,
@@ -1544,6 +1561,8 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSavingUpload, setIsSavingUpload] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [isProcessingAd, setIsProcessingAd] = useState(false);
+  const [isCreatingAdTemplate, setIsCreatingAdTemplate] = useState(false);
 
   const extrasDebounceRef = useRef<Record<string, number>>({});
 
@@ -1581,6 +1600,24 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
     if (!authReady) return;
     refreshFromSource();
   }, [authReady, refreshFromSource]);
+
+  useEffect(() => {
+    if (!onCustomTemplatesChange) return;
+    onCustomTemplatesChange(
+      customTemplates
+        .filter((item) => !item.id.startsWith('pub-'))
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          subtitle: item.subtitle,
+          labelSrc: item.labelSrc,
+          productSrc: item.productSrc,
+          thumbDataUrl: item.thumbDataUrl,
+          labelWIn: item.labelWIn,
+          labelHIn: item.labelHIn,
+        }))
+    );
+  }, [customTemplates, onCustomTemplatesChange]);
 
   useEffect(() => {
     return () => {
@@ -1655,7 +1692,36 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
         labelHIn: ov?.labelHIn ?? item.labelHIn,
         extras: ov?.extras,
         thumbnailSrc: productSrc || labelSrc,
-        badge: 'Etiqueta 12×18',
+        badge: labelSrc ? 'Etiqueta 12×18' : 'Falta etiqueta',
+      });
+    }
+
+    const existingIds = new Set<string>([
+      'pulmonar-ambar',
+      'pulmonar-tubo-5g',
+      ...BUILTIN_IMAGE_TEMPLATES.map((t) => t.id),
+      ...customTemplates.map((t) => t.id),
+    ]);
+
+    for (const seed of videoProductSeeds) {
+      if (existingIds.has(seed.templateId) || deletedSet.has(seed.templateId)) continue;
+      const ov = prefs.overrides[seed.templateId];
+      const productSrc =
+        ov && 'productSrc' in ov ? ov.productSrc ?? null : seed.productSrc;
+      const labelSrc = ov && 'labelSrc' in ov ? ov.labelSrc ?? null : seed.labelSrc;
+      builtins.push({
+        kind: 'builtin-image',
+        id: seed.templateId,
+        name: seed.name,
+        subtitle: seed.subtitle,
+        category: 'otros',
+        labelSrc,
+        productSrc,
+        labelWIn: ov?.labelWIn ?? seed.labelWIn,
+        labelHIn: ov?.labelHIn ?? seed.labelHIn,
+        extras: ov?.extras,
+        thumbnailSrc: productSrc || labelSrc,
+        badge: labelSrc ? 'Etiqueta 12×18' : 'Falta etiqueta',
       });
     }
 
@@ -1663,11 +1729,28 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
       kind: 'custom-image' as const,
       ...item,
       thumbnailSrc: item.productSrc || item.thumbDataUrl || item.labelSrc,
-      badge: 'Subida',
+      badge: item.id.startsWith('pub-') ? 'Publicidad 12×18' : 'Subida',
     }));
 
     return [...customs, ...builtins];
-  }, [customTemplates, prefs]);
+  }, [customTemplates, prefs, videoProductSeeds]);
+
+  useEffect(() => {
+    if (!requestedTemplateSelection) return;
+    const targetId = requestedTemplateSelection.templateId;
+    setCategoryFilter('todas');
+    setSearchQuery('');
+    if (prefs.deletedIds.includes(targetId)) {
+      const nextDeleted = prefs.deletedIds.filter((id) => id !== targetId);
+      updatePrefs((prev) => ({ ...prev, deletedIds: nextDeleted }));
+      if (cloudUid) {
+        saveCloudDeletedIds(cloudUid, nextDeleted).catch((err) => {
+          setSyncError(formatFriendlyFirebaseError(err));
+        });
+      }
+    }
+    setSelectedId(targetId);
+  }, [requestedTemplateSelection]);
 
   const filteredTemplates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1803,6 +1886,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
           subtitle: newSubtitle,
           labelSrc: uploadLabelSrc,
           productSrc: uploadProductSrc,
+          adSrc: uploadAdSrc,
           thumbDataUrl: thumb,
           labelWIn: uploadWIn,
           labelHIn: uploadHIn,
@@ -1811,8 +1895,8 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
           extras: uploadExtras,
         });
         savedTemplate = cloudSaved;
-        setSyncNotice(`"${cloudSaved.name}" guardada en Firebase.`);
-        window.setTimeout(() => setSyncNotice(null), 3500);
+        setSyncNotice(`"${cloudSaved.name}" guardada en Firebase y agregada a Video Promo.`);
+        setSyncNoticeTemplateId(cloudSaved.id);
       } else {
         savedTemplate = {
           id: `custom-${Date.now()}`,
@@ -1821,6 +1905,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
           category: 'subidas',
           labelSrc: uploadLabelSrc,
           productSrc: uploadProductSrc,
+          adSrc: uploadAdSrc,
           thumbDataUrl: thumb,
           labelWIn: uploadWIn,
           labelHIn: uploadHIn,
@@ -1830,6 +1915,8 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
           createdAt: Date.now(),
         };
         await saveCustomTemplateToStorage(savedTemplate);
+        setSyncNotice(`"${savedTemplate.name}" guardada y agregada a Video Promo.`);
+        setSyncNoticeTemplateId(savedTemplate.id);
       }
 
       setCustomTemplates((prev) => [savedTemplate, ...prev]);
@@ -1847,11 +1934,178 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
       setUploadProductSrc(null);
       setUploadProductThumb('');
       setUploadProductBytes(0);
+      setUploadAdSrc(null);
+      setUploadAdBytes(0);
       setUploadExtras(DEFAULT_LABEL_EXTRAS);
     } catch (err) {
       setUploadError(formatFriendlyFirebaseError(err));
     } finally {
       setIsSavingUpload(false);
+    }
+  }
+
+  async function handleUploadAdFormChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadError(null);
+    setIsProcessingImage(true);
+    try {
+      const compressed = await compressImageFile(file, 'ad');
+      setUploadAdSrc(compressed.dataUrl);
+      setUploadAdBytes(compressed.byteEstimate);
+    } catch (err) {
+      setUploadError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar la imagen de publicidad pegada.'
+      );
+    } finally {
+      setIsProcessingImage(false);
+    }
+  }
+
+  async function handleActiveTemplateAdFileChange(
+    item: StudioTemplateItem,
+    e: ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSyncError(null);
+    setIsProcessingAd(true);
+    try {
+      const compressed = await compressImageFile(file, 'ad');
+      if (item.kind === 'custom-image') {
+        handleUpdateCustomTemplate(item.id, { adSrc: compressed.dataUrl });
+      } else {
+        handleUpdateBuiltinOverride(item.id, { adSrc: compressed.dataUrl });
+      }
+      setSyncNoticeTemplateId(null);
+      setSyncNotice(
+        cloudUid
+          ? `Publicidad pegada guardada para "${item.name}" en Firebase.`
+          : `Publicidad pegada guardada para "${item.name}".`
+      );
+    } catch (err) {
+      setSyncError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar la imagen de publicidad pegada.'
+      );
+    } finally {
+      setIsProcessingAd(false);
+    }
+  }
+
+  function handleRemoveActiveTemplateAd(item: StudioTemplateItem) {
+    if (item.kind === 'custom-image') {
+      handleUpdateCustomTemplate(item.id, { adSrc: null });
+    } else {
+      handleUpdateBuiltinOverride(item.id, { adSrc: null });
+    }
+  }
+
+  async function handleDownloadAdImage(item: StudioTemplateItem, adSrc: string) {
+    const slug = sanitizeFileSlug(item.name);
+    const mimeMatch = /^data:image\/([a-zA-Z0-9+.-]+)/.exec(adSrc);
+    const rawExt = mimeMatch ? mimeMatch[1].toLowerCase() : 'png';
+    const ext = rawExt === 'jpeg' ? 'jpg' : rawExt === 'svg+xml' ? 'svg' : rawExt;
+    const downloadName = `${slug}-publicidad.${ext}`;
+    try {
+      const response = await fetch(adSrc);
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = downloadName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      const link = document.createElement('a');
+      link.href = adSrc;
+      link.download = downloadName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+  }
+
+  async function handleCreateAdTemplate(item: StudioTemplateItem, adSrc: string) {
+    const adTemplateId = `pub-${item.id}`.slice(0, 128);
+    const existing = customTemplates.find((t) => t.id === adTemplateId);
+    if (existing) {
+      setCategoryFilter('todas');
+      setSearchQuery('');
+      setSelectedId(existing.id);
+      setSyncNoticeTemplateId(null);
+      setSyncNotice(`Abierta la plantilla de publicidad de "${item.name}".`);
+      return;
+    }
+
+    setIsCreatingAdTemplate(true);
+    setSyncError(null);
+    try {
+      const img = await loadHtmlImage(adSrc);
+      const natW = img.naturalWidth || 1200;
+      const natH = img.naturalHeight || 800;
+      const ratio = natW / Math.max(1, natH);
+      const defaultWIn = 4.0;
+      const defaultHIn = clamp(Number((defaultWIn / ratio).toFixed(2)), 0.8, 8.0);
+      const adName = `Publicidad · ${item.name}`.slice(0, 120);
+      const adSubtitle = `Material promocional pegado para ${item.name} · Planilla 12×18"`;
+      const thumb = item.thumbnailSrc || '';
+
+      let savedTemplate: CustomLabelTemplate;
+      if (cloudUid) {
+        savedTemplate = await createCloudCustomTemplate(cloudUid, {
+          id: adTemplateId,
+          name: adName,
+          subtitle: adSubtitle,
+          labelSrc: adSrc,
+          productSrc: item.thumbnailSrc || null,
+          thumbDataUrl: thumb.startsWith('data:') ? thumb : '',
+          labelWIn: defaultWIn,
+          labelHIn: defaultHIn,
+          naturalWidth: natW,
+          naturalHeight: natH,
+          extras: DEFAULT_LABEL_EXTRAS,
+        });
+      } else {
+        savedTemplate = {
+          id: adTemplateId,
+          name: adName,
+          subtitle: adSubtitle,
+          category: 'subidas',
+          labelSrc: adSrc,
+          productSrc: item.thumbnailSrc || null,
+          thumbDataUrl: thumb.startsWith('data:') ? thumb : '',
+          labelWIn: defaultWIn,
+          labelHIn: defaultHIn,
+          naturalWidth: natW,
+          naturalHeight: natH,
+          extras: DEFAULT_LABEL_EXTRAS,
+          createdAt: Date.now(),
+        };
+        await saveCustomTemplateToStorage(savedTemplate);
+      }
+
+      setCustomTemplates((prev) => [savedTemplate, ...prev]);
+      setCategoryFilter('todas');
+      setSearchQuery('');
+      setSelectedId(savedTemplate.id);
+      setSyncNoticeTemplateId(null);
+      setSyncNotice(
+        cloudUid
+          ? `Se creó "${savedTemplate.name}" lista para imprimir en planilla 12×18" y guardada en Firebase.`
+          : `Se creó "${savedTemplate.name}" lista para imprimir en planilla 12×18".`
+      );
+    } catch (err) {
+      setSyncError(formatFriendlyFirebaseError(err));
+    } finally {
+      setIsCreatingAdTemplate(false);
     }
   }
 
@@ -1869,6 +2123,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
           subtitle: tpl.subtitle,
           labelSrc: tpl.labelSrc,
           productSrc: tpl.productSrc,
+          adSrc: tpl.adSrc,
           thumbDataUrl: tpl.thumbDataUrl,
           labelWIn: tpl.labelWIn,
           labelHIn: tpl.labelHIn,
@@ -1884,6 +2139,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
         return [...migratedItems.filter((x) => !existingIds.has(x.id)), ...prev];
       });
       setLocalTemplatesForMigration([]);
+      setSyncNoticeTemplateId(null);
       setSyncNotice(`${migratedCount} plantilla(s) local(es) respaldadas en Firebase.`);
       window.setTimeout(() => setSyncNotice(null), 4000);
     } catch (err) {
@@ -1986,6 +2242,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
         saveCloudBuiltinOverride(cloudUid, id, merged, {
           labelSrc: 'labelSrc' in patch,
           productSrc: 'productSrc' in patch,
+          adSrc: 'adSrc' in patch,
         }).catch((err) => {
           setSyncError(formatFriendlyFirebaseError(err));
         });
@@ -2196,9 +2453,33 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
         )}
 
         {syncNotice && (
-          <div className="flex items-center gap-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
-            <Check className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
-            <span>{syncNotice}</span>
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <Check className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+              <span>{syncNotice}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {syncNoticeTemplateId && onOpenInVideoPromo && (
+                <button
+                  type="button"
+                  onClick={() => onOpenInVideoPromo(syncNoticeTemplateId)}
+                  className="px-3 py-1 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Abrir en Video Promo
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncNotice(null);
+                  setSyncNoticeTemplateId(null);
+                }}
+                aria-label="Cerrar aviso"
+                className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -2250,7 +2531,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
               </label>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               {/* Label image upload */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -2340,6 +2621,56 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                     type="file"
                     accept="image/*"
                     onChange={handleProductFileChange}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+
+              {/* Attached advertising upload (optional) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Publicidad pegada (opcional)
+                  </span>
+                  {uploadAdSrc && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadAdSrc(null);
+                        setUploadAdBytes(0);
+                      }}
+                      className="text-[11px] font-medium text-rose-700 hover:underline cursor-pointer"
+                    >
+                      Quitar publicidad
+                    </button>
+                  )}
+                </div>
+                <label className="flex items-center gap-4 p-4 bg-white border-2 border-dashed border-slate-300 hover:border-sky-700 rounded-xl cursor-pointer transition-colors">
+                  <div className="w-20 h-16 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+                    {uploadAdSrc ? (
+                      <img
+                        src={uploadAdSrc}
+                        alt="Vista previa publicidad pegada"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <Layers className="w-5 h-5 text-slate-400" aria-hidden="true" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 text-xs">
+                    <span className="block font-semibold text-slate-800">
+                      {uploadAdSrc ? 'Cambiar publicidad' : 'Adjuntar publicidad'}
+                    </span>
+                    <span className="block text-slate-500 mt-0.5">
+                      {uploadAdSrc
+                        ? `Lista · ${Math.max(1, Math.round(uploadAdBytes / 1024))} KB optimizada`
+                        : 'Folleto, collarín o sticker para descargar y hacer planilla 12×18"'}
+                    </span>
+                  </div>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadAdFormChange}
                     className="sr-only"
                   />
                 </label>
@@ -2561,7 +2892,13 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <span
                           className={`block text-[11px] font-semibold ${
-                            isSelected ? 'text-emerald-800' : 'text-slate-500'
+                            item.badge === 'Falta etiqueta'
+                              ? 'text-amber-700'
+                              : item.badge === 'Publicidad 12×18'
+                                ? 'text-sky-700'
+                                : isSelected
+                                  ? 'text-emerald-800'
+                                  : 'text-slate-500'
                           }`}
                         >
                           {item.badge}
@@ -2725,6 +3062,158 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                 onOpenLightbox={onOpenLightbox}
               />
             )}
+
+            {/* Attached Advertising / Promotional Insert Section */}
+            {(() => {
+              const isAdTemplate = activeTemplate.id.startsWith('pub-');
+              if (isAdTemplate) {
+                const parentId = activeTemplate.id.slice('pub-'.length);
+                const parentItem = allTemplates.find((t) => t.id === parentId);
+                return (
+                  <div className="mt-6 bg-sky-50 border border-sky-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-sky-950">
+                      <span className="font-semibold">Plantilla de publicidad pegada</span>
+                      {parentItem ? ` para ${parentItem.name}` : ''}. Ajusta la medida en cm, esquinas redondeadas o descarga la planilla 12×18" arriba.
+                    </div>
+                    {parentItem && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(parentItem.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-900 bg-white border border-sky-300 hover:bg-sky-100 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Volver a {parentItem.name}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+
+              const currentAdSrc =
+                activeTemplate.kind === 'custom-image'
+                  ? activeTemplate.adSrc ?? null
+                  : prefs.overrides[activeTemplate.id]?.adSrc ?? null;
+              const existingAdTemplateId = `pub-${activeTemplate.id}`.slice(0, 128);
+              const hasAdTemplate = customTemplates.some((t) => t.id === existingAdTemplateId);
+
+              return (
+                <article className="mt-6 bg-slate-50 border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center gap-4">
+                  <button
+                    type="button"
+                    disabled={!currentAdSrc}
+                    onClick={() =>
+                      currentAdSrc &&
+                      onOpenLightbox({
+                        id: `${activeTemplate.id}-publicidad`,
+                        title: `${activeTemplate.name} · Publicidad pegada`,
+                        imageSrc: currentAdSrc,
+                        downloadName: `${sanitizeFileSlug(activeTemplate.name)}-publicidad.png`,
+                        dimensionsNote: 'Material promocional adjunto al producto',
+                      })
+                    }
+                    className="w-28 h-24 rounded-xl bg-white border border-slate-200 p-2 shrink-0 flex items-center justify-center overflow-hidden cursor-pointer disabled:cursor-default"
+                  >
+                    {currentAdSrc ? (
+                      <img
+                        src={currentAdSrc}
+                        alt={`Publicidad pegada de ${activeTemplate.name}`}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <Layers className="w-6 h-6 text-slate-300" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div>
+                      <span className="text-xs font-semibold text-slate-800">
+                        Publicidad pegada (opcional)
+                      </span>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {currentAdSrc
+                          ? 'Descarga esta publicidad o conviértela en su propia plantilla 12×18" lista para imprimir.'
+                          : '¿Este producto lleva folleto, collarín o sticker promocional pegado? Súbelo aquí para descargarlo y hacer su plantilla.'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors">
+                        {isProcessingAd ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{currentAdSrc ? 'Cambiar publicidad' : 'Subir publicidad'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={isProcessingAd}
+                          onChange={(e) => handleActiveTemplateAdFileChange(activeTemplate, e)}
+                          className="sr-only"
+                        />
+                      </label>
+
+                      {currentAdSrc && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadAdImage(activeTemplate, currentAdSrc)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Descargar</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isCreatingAdTemplate}
+                            onClick={() => handleCreateAdTemplate(activeTemplate, currentAdSrc)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-sky-800 hover:bg-sky-900 rounded-lg cursor-pointer transition-colors disabled:opacity-60"
+                          >
+                            {isCreatingAdTemplate ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {hasAdTemplate
+                                ? 'Abrir plantilla de publicidad'
+                                : 'Hacer plantilla 12×18"'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenLightbox({
+                                id: `${activeTemplate.id}-publicidad`,
+                                title: `${activeTemplate.name} · Publicidad pegada`,
+                                imageSrc: currentAdSrc,
+                                downloadName: `${sanitizeFileSlug(activeTemplate.name)}-publicidad.png`,
+                                dimensionsNote: 'Material promocional adjunto al producto',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-medium text-sky-800 hover:text-sky-950 cursor-pointer px-1"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Ampliar</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveActiveTemplateAd(activeTemplate)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 rounded-lg cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Quitar</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })()}
           </div>
         )}
       </div>

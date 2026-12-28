@@ -18,7 +18,7 @@ export type VideoTransitionMode =
   | 'zoom-burst'
   | 'curtain-wipe';
 
-export type PromoProductId =
+export type BuiltinPromoProductId =
   | 'spray'
   | 'gel'
   | 'keratex'
@@ -27,7 +27,13 @@ export type PromoProductId =
   | 'inhalador'
   | 'pulmonar';
 
-export type SceneImageKey =
+export type PromoProductId = BuiltinPromoProductId | `custom:${string}`;
+
+export function isCustomPromoProductId(id: string): id is `custom:${string}` {
+  return id.startsWith('custom:');
+}
+
+export type BuiltinSceneImageKey =
   | 'sprayBottle'
   | 'botanical'
   | 'elderly'
@@ -51,6 +57,10 @@ export type SceneImageKey =
   | 'pulmonarAmbar50'
   | 'pulmonarAmbar100'
   | 'pulmonarAbierto';
+
+export type CustomSceneImageKey = 'customProduct' | 'customLabel';
+
+export type SceneImageKey = BuiltinSceneImageKey | CustomSceneImageKey;
 
 export interface ProtocolStep {
   step: string;
@@ -162,7 +172,7 @@ const MUSIC_CYCLE: Array<Exclude<MusicPresetId, 'none' | 'custom'>> = [
   'relajante',
 ];
 
-const PALETTES_BY_PRODUCT: Record<PromoProductId, PaletteVariant[]> = {
+const PALETTES_BY_PRODUCT: Record<BuiltinPromoProductId, PaletteVariant[]> = {
   spray: [
     {
       name: 'Esmeralda Balsámico',
@@ -406,7 +416,40 @@ interface NarrativeTemplate {
   cta: CtaCopyState;
 }
 
-const NARRATIVE_TEMPLATES: Record<PromoProductId, NarrativeTemplate[]> = {
+const CUSTOM_PRODUCT_PALETTES: PaletteVariant[] = [
+  {
+    name: 'Esmeralda VJ.Lab',
+    accentColor: '#10b981',
+    accentTextColor: '#042f2e',
+    dotColor: '#34d399',
+    scrimTopRgb: '4, 24, 15',
+    scrimBottomRgb: '3, 18, 12',
+    bgHex: '#051f14',
+    stepColor: '#065f46',
+  },
+  {
+    name: 'Turquesa Fresco',
+    accentColor: '#2dd4bf',
+    accentTextColor: '#042f2e',
+    dotColor: '#5eead4',
+    scrimTopRgb: '6, 26, 28',
+    scrimBottomRgb: '4, 20, 22',
+    bgHex: '#051d1f',
+    stepColor: '#0f766e',
+  },
+  {
+    name: 'Ámbar Estudio',
+    accentColor: '#f59e0b',
+    accentTextColor: '#1c1917',
+    dotColor: '#fbbf24',
+    scrimTopRgb: '28, 19, 8',
+    scrimBottomRgb: '20, 14, 6',
+    bgHex: '#1a1207',
+    stepColor: '#b45309',
+  },
+];
+
+const NARRATIVE_TEMPLATES: Record<BuiltinPromoProductId, NarrativeTemplate[]> = {
   spray: [
     {
       name: 'Enfoque Atletas de Alto Rendimiento',
@@ -948,7 +991,9 @@ export function buildVideoVariantForProduct(
   baseConfig: PromoProductConfig,
   variantIndex: number
 ): ResolvedVideoVariant {
-  const palettes = PALETTES_BY_PRODUCT[productId];
+  const palettes = isCustomPromoProductId(productId)
+    ? CUSTOM_PRODUCT_PALETTES
+    : PALETTES_BY_PRODUCT[productId];
   if (variantIndex <= 0) {
     return {
       variantIndex: 0,
@@ -964,7 +1009,39 @@ export function buildVideoVariantForProduct(
     };
   }
 
-  const templates = NARRATIVE_TEMPLATES[productId];
+  const customTemplates: NarrativeTemplate[] = [
+    {
+      name: 'Enfoque Producto primero',
+      order: [0, 2, 1, 3],
+      overrides: {},
+      cta: {
+        ...baseConfig.defaultCta,
+        buttonText: '¡Pídelo hoy!',
+      },
+    },
+    {
+      name: 'Enfoque Etiqueta y Calidad',
+      order: [2, 0, 3, 1],
+      overrides: {},
+      cta: {
+        ...baseConfig.defaultCta,
+        buttonText: '¡Solicítalo ahora!',
+      },
+    },
+    {
+      name: 'Enfoque Beneficios Rápidos',
+      order: [1, 3, 0, 2],
+      overrides: {},
+      cta: {
+        ...baseConfig.defaultCta,
+        buttonText: '¡Ordena directo!',
+      },
+    },
+  ];
+
+  const templates = isCustomPromoProductId(productId)
+    ? customTemplates
+    : NARRATIVE_TEMPLATES[productId];
   const tplIdx = (variantIndex - 1) % templates.length;
   const cycleRound = Math.floor((variantIndex - 1) / templates.length);
   const template = templates[tplIdx];

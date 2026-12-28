@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { PromoProductConfig, PromoProductId, PromoScene } from './promoVideoVariants';
+import type {
+  BuiltinPromoProductId,
+  PromoProductConfig,
+  PromoProductId,
+  PromoScene,
+} from './promoVideoVariants';
+import { isCustomPromoProductId } from './promoVideoVariants';
 
 export type VideoClipMode = 'corto' | 'informativo';
 
@@ -31,7 +37,7 @@ export interface ExplanatoryProductData {
 
 export const EXPLANATORY_DURATION_SEC = 26;
 
-export const EXPLANATORY_PRODUCT_DATA: Record<PromoProductId, ExplanatoryProductData> = {
+export const EXPLANATORY_PRODUCT_DATA: Record<BuiltinPromoProductId, ExplanatoryProductData> = {
   spray: {
     defaultPricing: [
       { label: 'Spray 60 ml', price: '$145 MXN', note: 'Formato portátil para mochila o bolso' },
@@ -907,9 +913,13 @@ export const EXPLANATORY_PRODUCT_DATA: Record<PromoProductId, ExplanatoryProduct
 
 export function buildExplanatoryVideoConfig(
   productId: PromoProductId,
-  baseConfig: PromoProductConfig
+  baseConfig: PromoProductConfig,
+  overrideData?: ExplanatoryProductData
 ): PromoProductConfig {
-  const data = EXPLANATORY_PRODUCT_DATA[productId];
+  const data =
+    overrideData ??
+    (isCustomPromoProductId(productId) ? undefined : EXPLANATORY_PRODUCT_DATA[productId]);
+  if (!data) return baseConfig;
   return {
     ...baseConfig,
     filePrefix: `${baseConfig.filePrefix}-explicativo`,
@@ -982,7 +992,7 @@ export interface ParsedShareParams {
   prices?: string[];
 }
 
-const VALID_PRODUCT_IDS: PromoProductId[] = [
+const VALID_PRODUCT_IDS: BuiltinPromoProductId[] = [
   'spray',
   'gel',
   'pulmonar',
@@ -994,7 +1004,7 @@ const VALID_PRODUCT_IDS: PromoProductId[] = [
 
 export function parseCustomerShareParams(search: string): ParsedShareParams {
   const params = new URLSearchParams(search);
-  const rawProduct = params.get('producto') as PromoProductId | null;
+  const rawProduct = params.get('producto') as BuiltinPromoProductId | null;
   const rawClip = params.get('clip') as VideoClipMode | null;
   const vista = params.get('vista');
   const wa = params.get('wa') ?? undefined;

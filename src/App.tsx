@@ -5,8 +5,16 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import { Download, X } from 'lucide-react';
-import { PromoVideoStudio } from './components/PromoVideoStudio';
+import {
+  BUILTIN_VIDEO_TEMPLATE_SEEDS,
+  PromoVideoStudio,
+  type PromoProductId,
+} from './components/PromoVideoStudio';
 import { TemplatesFilterStudio } from './components/TemplatesFilterStudio';
+import {
+  toCustomPromoProductId,
+  type CustomPromoProductInput,
+} from './utils/customPromoProducts';
 import { parseCustomerShareParams } from './utils/productCommercialDetails';
 
 interface DownloadableAsset {
@@ -60,6 +68,37 @@ export default function App() {
   );
   const [isCustomerView, setIsCustomerView] = useState<boolean>(shareParams.isCustomerView);
   const [lightboxItem, setLightboxItem] = useState<DownloadableAsset | null>(null);
+  const [customProducts, setCustomProducts] = useState<CustomPromoProductInput[]>([]);
+  const [requestedVideoSelection, setRequestedVideoSelection] = useState<{
+    productId: PromoProductId;
+    nonce: number;
+  } | null>(null);
+  const [requestedTemplateSelection, setRequestedTemplateSelection] = useState<{
+    templateId: string;
+    nonce: number;
+  } | null>(null);
+
+  function handleOpenInVideoPromo(templateId: string) {
+    setRequestedVideoSelection({
+      productId: toCustomPromoProductId(templateId),
+      nonce: Date.now(),
+    });
+    const el = document.getElementById('video-promo');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function handleOpenInTemplates(templateId: string) {
+    setRequestedTemplateSelection({
+      templateId,
+      nonce: Date.now(),
+    });
+    const el = document.getElementById('plantillas');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -167,10 +206,21 @@ export default function App() {
           onExitCustomerView={handleExitCustomerView}
           initialWhatsapp={shareParams.whatsapp}
           initialPrices={shareParams.prices}
+          customProducts={customProducts}
+          requestedProductSelection={requestedVideoSelection}
+          onOpenInTemplates={handleOpenInTemplates}
         />
 
         {/* Unified Product Templates Filter & Custom Label Uploader */}
-        {!isCustomerView && <TemplatesFilterStudio onOpenLightbox={setLightboxItem} />}
+        {!isCustomerView && (
+          <TemplatesFilterStudio
+            onOpenLightbox={setLightboxItem}
+            onCustomTemplatesChange={setCustomProducts}
+            onOpenInVideoPromo={handleOpenInVideoPromo}
+            videoProductSeeds={BUILTIN_VIDEO_TEMPLATE_SEEDS}
+            requestedTemplateSelection={requestedTemplateSelection}
+          />
+        )}
       </main>
 
       {/* Footer */}

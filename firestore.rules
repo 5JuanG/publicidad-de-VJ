@@ -98,6 +98,7 @@ service cloud.firestore {
           'ownerId', 'name', 'subtitle', 'category',
           'labelWIn', 'labelHIn', 'naturalWidth', 'naturalHeight',
           'hasLabel', 'hasProduct', 'labelChunkCount', 'productChunkCount',
+          'hasAd', 'adChunkCount',
           'thumbDataUrl', 'extras', 'createdAt', 'updatedAt'
         ]) &&
         isValidOwnerIdField(data.ownerId, userId) &&
@@ -112,6 +113,8 @@ service cloud.firestore {
         data.hasProduct is bool &&
         data.labelChunkCount is number && data.labelChunkCount >= 0 && data.labelChunkCount <= 12 &&
         data.productChunkCount is number && data.productChunkCount >= 0 && data.productChunkCount <= 8 &&
+        (!('hasAd' in data) || data.hasAd is bool) &&
+        (!('adChunkCount' in data) || (data.adChunkCount is number && data.adChunkCount >= 0 && data.adChunkCount <= 12)) &&
         data.thumbDataUrl is string && data.thumbDataUrl.size() <= 32000 &&
         isValidExtras(data.extras) &&
         data.createdAt is timestamp &&
@@ -122,7 +125,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'kind', 'index', 'total', 'mimeType', 'data', 'createdAt']) &&
         data.keys().hasOnly(['ownerId', 'kind', 'index', 'total', 'mimeType', 'data', 'createdAt']) &&
         isValidOwnerIdField(data.ownerId, userId) &&
-        data.kind is string && (data.kind == 'label' || data.kind == 'product') &&
+        data.kind is string && (data.kind == 'label' || data.kind == 'product' || data.kind == 'ad') &&
         data.index is number && data.index >= 0 && data.index <= 11 &&
         data.total is number && data.total >= 1 && data.total <= 12 &&
         data.index < data.total &&
@@ -149,6 +152,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerId', 'hasCustomLabel', 'labelRemoved', 'labelChunkCount',
           'hasCustomProduct', 'productRemoved', 'productChunkCount',
+          'hasCustomAd', 'adRemoved', 'adChunkCount',
           'labelWIn', 'labelHIn', 'hasExtras', 'extras', 'updatedAt'
         ]) &&
         isValidOwnerIdField(data.ownerId, userId) &&
@@ -158,6 +162,9 @@ service cloud.firestore {
         data.hasCustomProduct is bool &&
         data.productRemoved is bool &&
         data.productChunkCount is number && data.productChunkCount >= 0 && data.productChunkCount <= 8 &&
+        (!('hasCustomAd' in data) || data.hasCustomAd is bool) &&
+        (!('adRemoved' in data) || data.adRemoved is bool) &&
+        (!('adChunkCount' in data) || (data.adChunkCount is number && data.adChunkCount >= 0 && data.adChunkCount <= 12)) &&
         data.labelWIn is number && data.labelWIn >= 0 && data.labelWIn <= 12 &&
         data.labelHIn is number && data.labelHIn >= 0 && data.labelHIn <= 18 &&
         data.hasExtras is bool &&
@@ -203,8 +210,8 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'subtitle', 'labelWIn', 'labelHIn',
               'naturalWidth', 'naturalHeight', 'hasLabel', 'hasProduct',
-              'labelChunkCount', 'productChunkCount', 'thumbDataUrl',
-              'extras', 'updatedAt'
+              'labelChunkCount', 'productChunkCount', 'hasAd', 'adChunkCount',
+              'thumbDataUrl', 'extras', 'updatedAt'
             ])
           );
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(templateId) &&
@@ -265,6 +272,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'hasCustomLabel', 'labelRemoved', 'labelChunkCount',
             'hasCustomProduct', 'productRemoved', 'productChunkCount',
+            'hasCustomAd', 'adRemoved', 'adChunkCount',
             'labelWIn', 'labelHIn', 'hasExtras', 'extras', 'updatedAt'
           ]) &&
           parentUserExists(userId);

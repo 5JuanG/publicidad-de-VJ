@@ -5,6 +5,7 @@
 
 export const MAX_CHUNK_CHARS = 200_000;
 export const MAX_LABEL_CHUNKS = 12; // ~2.4 MB max encoded compressed label
+export const MAX_AD_CHUNKS = 12; // ~2.4 MB max encoded compressed attached ad
 export const MAX_PRODUCT_CHUNKS = 8; // ~1.6 MB max encoded compressed product photo
 export const MAX_THUMB_CHARS = 30_000; // stays below blueprint 32,000 limit
 const MAX_INPUT_FILE_BYTES = 20 * 1024 * 1024; // 20 MB raw file safety cap
@@ -144,7 +145,7 @@ function compressDataUrlToFit(
 
 export async function compressImageFile(
   file: File,
-  kind: 'label' | 'product'
+  kind: 'label' | 'product' | 'ad'
 ): Promise<CompressedImageResult> {
   if (file.size > MAX_INPUT_FILE_BYTES) {
     throw new Error('El archivo supera el máximo permitido de 20 MB.');
@@ -170,8 +171,9 @@ export async function compressImageFile(
     throw new Error('La imagen no tiene dimensiones válidas.');
   }
 
-  const maxDim = kind === 'label' ? 1600 : 1000;
-  const maxChunks = kind === 'label' ? MAX_LABEL_CHUNKS : MAX_PRODUCT_CHUNKS;
+  const maxDim = kind === 'product' ? 1000 : 1600;
+  const maxChunks =
+    kind === 'label' ? MAX_LABEL_CHUNKS : kind === 'ad' ? MAX_AD_CHUNKS : MAX_PRODUCT_CHUNKS;
 
   const { dataUrl, mimeType, w, h } = compressDataUrlToFit(img, origW, origH, maxDim, maxChunks);
   const thumbDataUrl = generateThumbnailDataUrl(img, origW, origH);
@@ -190,13 +192,14 @@ export async function compressImageFile(
 
 export async function compressDataUrl(
   src: string,
-  kind: 'label' | 'product'
+  kind: 'label' | 'product' | 'ad'
 ): Promise<CompressedImageResult> {
   const img = await loadHtmlImage(src);
   const origW = img.naturalWidth || 1200;
   const origH = img.naturalHeight || 600;
-  const maxDim = kind === 'label' ? 1600 : 1000;
-  const maxChunks = kind === 'label' ? MAX_LABEL_CHUNKS : MAX_PRODUCT_CHUNKS;
+  const maxDim = kind === 'product' ? 1000 : 1600;
+  const maxChunks =
+    kind === 'label' ? MAX_LABEL_CHUNKS : kind === 'ad' ? MAX_AD_CHUNKS : MAX_PRODUCT_CHUNKS;
   const { dataUrl, mimeType, w, h } = compressDataUrlToFit(img, origW, origH, maxDim, maxChunks);
   const thumbDataUrl = generateThumbnailDataUrl(img, origW, origH);
 

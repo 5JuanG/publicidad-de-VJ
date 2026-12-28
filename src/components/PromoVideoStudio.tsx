@@ -37,6 +37,8 @@ import {
 } from '../utils/promoAudioEngine';
 import {
   buildVideoVariantForProduct,
+  isCustomPromoProductId,
+  type BuiltinPromoProductId,
   type CtaCopyState,
   type GalleryCardSpec,
   type PromoProductConfig,
@@ -48,12 +50,21 @@ import {
   type VideoTransitionMode,
 } from '../utils/promoVideoVariants';
 import {
+  buildCustomExplanatoryData,
+  buildCustomPromoConfig,
+  buildCustomShortVoiceScript,
+  fromCustomPromoProductId,
+  toCustomPromoProductId,
+  type CustomPromoProductInput,
+} from '../utils/customPromoProducts';
+import {
   EXPLANATORY_DURATION_SEC,
   EXPLANATORY_PRODUCT_DATA,
   buildCustomerVideoShareUrl,
   buildExplanatoryVideoConfig,
   buildPurchaseProtocolSteps,
   buildWhatsAppOrderLink,
+  type ExplanatoryProductData,
   type PresentationPriceItem,
   type ProductOrderInfo,
   type VideoClipMode,
@@ -61,6 +72,17 @@ import {
 
 export type VideoAspectMode = '16:9' | '9:16' | '1:1';
 export type { PromoProductId, VideoClipMode };
+
+export interface VideoProductTemplateSeed {
+  videoProductId: BuiltinPromoProductId;
+  templateId: string;
+  name: string;
+  subtitle: string;
+  productSrc: string | null;
+  labelSrc: string | null;
+  labelWIn: number;
+  labelHIn: number;
+}
 
 export interface PromoVideoStudioProps {
   initialProductId?: PromoProductId;
@@ -70,6 +92,9 @@ export interface PromoVideoStudioProps {
   onExitCustomerView?: () => void;
   initialWhatsapp?: string;
   initialPrices?: string[];
+  customProducts?: CustomPromoProductInput[];
+  requestedProductSelection?: { productId: PromoProductId; nonce: number } | null;
+  onOpenInTemplates?: (templateId: string) => void;
 }
 
 type VoiceCacheKey = `${PromoProductId}-${VideoClipMode}`;
@@ -78,7 +103,7 @@ const BASE_DURATION_SEC = 21;
 const CROSSFADE_SEC = 0.65;
 const COMPANY_LOGO_SRC = '/assets/aistudio/image_6d896d4f.png';
 
-const DEFAULT_VOICE_SCRIPTS: Record<PromoProductId, string> = {
+const DEFAULT_VOICE_SCRIPTS: Record<BuiltinPromoProductId, string> = {
   spray:
     '¿Buscas descanso tras el entrenamiento o fatiga muscular? Spray Balsámico del Viejito John es utilizado por atletas de alto rendimiento como auxiliar de masaje corporal para brindar sensación refrescante en sobrecarga muscular, calambres y rigidez articular. Su fórmula con árnica, gaulteria, mentol, eucalipto, alcanfor, clavo y ajo actúa al contacto sin ensuciar tus manos. Uso tópico externo; no es un medicamento. Si persisten las molestias, consulta a tu médico. ¡Pídelo hoy!',
   gel: '¿Buscas descanso tras el esfuerzo físico o sobrecarga muscular? Gel Balsámico del Viejito John es un auxiliar cosmético de masaje corporal con árnica, gaulteria, mentol, eucalipto, alcanfor, clavo y ajo que brinda sensación refrescante en rodillas, espalda y músculos fatigados tras entrenar. Elige tu presentación de noventa, ciento ochenta, trescientos o setecientos gramos. Uso tópico externo; no es un medicamento. Si persisten las molestias, consulta a tu médico.',
@@ -127,7 +152,80 @@ const IMAGE_SOURCES = {
   pulmonarAbierto: '/src/assets/images/pulmonar_unguento_abierto_1796559962802.jpg',
 };
 
-const PRODUCT_CONFIGS: Record<PromoProductId, PromoProductConfig> = {
+export const BUILTIN_VIDEO_TEMPLATE_SEEDS: VideoProductTemplateSeed[] = [
+  {
+    videoProductId: 'spray',
+    templateId: 'spray-balsamico',
+    name: 'Spray Balsámico Viejito John',
+    subtitle: 'Espacio creado desde Video Promo · Sube la etiqueta para planilla 12×18"',
+    productSrc: IMAGE_SOURCES.sprayBottle,
+    labelSrc: null,
+    labelWIn: 3.5,
+    labelHIn: 2.2,
+  },
+  {
+    videoProductId: 'gel',
+    templateId: 'gel-balsamico',
+    name: 'Gel Balsámico Viejito John',
+    subtitle: 'Espacio creado desde Video Promo · Sube la etiqueta para planilla 12×18"',
+    productSrc: IMAGE_SOURCES.jar300,
+    labelSrc: null,
+    labelWIn: 4.0,
+    labelHIn: 2.2,
+  },
+  {
+    videoProductId: 'pulmonar',
+    templateId: 'pulmonar-ambar',
+    name: 'Ungüento Pulmonar · Frasco Ámbar',
+    subtitle: '50 grs y 100 grs · Envase ámbar tapa negra',
+    productSrc: IMAGE_SOURCES.pulmonarAmbar50,
+    labelSrc: null,
+    labelWIn: 4.0,
+    labelHIn: 2.0,
+  },
+  {
+    videoProductId: 'keratex',
+    templateId: 'keratex',
+    name: 'Keratex',
+    subtitle: 'Espacio creado desde Video Promo · Sube la etiqueta para planilla 12×18"',
+    productSrc: IMAGE_SOURCES.keratexLineup,
+    labelSrc: null,
+    labelWIn: 3.2,
+    labelHIn: 1.8,
+  },
+  {
+    videoProductId: 'johnyboy',
+    templateId: 'johny-boy-crema',
+    name: 'Johny Boy Crema',
+    subtitle: 'Lámina / empaque facial · Cuidado nocturno',
+    productSrc: IMAGE_SOURCES.johnyBoyJar,
+    labelSrc: IMAGE_SOURCES.johnyBoyBanner,
+    labelWIn: 3.6,
+    labelHIn: 2.55,
+  },
+  {
+    videoProductId: 'fungiderm',
+    templateId: 'fungiderm-pomada',
+    name: 'Fungiderm Pomada',
+    subtitle: 'Etiqueta oficial VJ.Lab · Azufre, gobernadora y óxido de zinc',
+    productSrc: IMAGE_SOURCES.fungidermPomada,
+    labelSrc: IMAGE_SOURCES.fungidermLabel,
+    labelWIn: 4.0,
+    labelHIn: 2.0,
+  },
+  {
+    videoProductId: 'inhalador',
+    templateId: 'inhalador-nasal',
+    name: 'Inhalador Nasal Viejito John',
+    subtitle: 'Espacio creado desde Video Promo · Sube la etiqueta para planilla 12×18"',
+    productSrc: IMAGE_SOURCES.inhalerTube,
+    labelSrc: null,
+    labelWIn: 2.8,
+    labelHIn: 1.6,
+  },
+];
+
+const PRODUCT_CONFIGS: Record<BuiltinPromoProductId, PromoProductConfig> = {
   spray: {
     label: 'Spray Balsámico Viejito John',
     shortDescription:
@@ -1119,6 +1217,8 @@ interface LoadedAssets {
   pulmonarAmbar50Cutout?: HTMLCanvasElement;
   pulmonarAmbar100Cutout?: HTMLCanvasElement;
   logoCanvas?: HTMLCanvasElement;
+  customProduct?: HTMLImageElement;
+  customLabel?: HTMLImageElement;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -2280,7 +2380,7 @@ function getSupportedRecorderMimeType(): { mimeType: string; ext: 'mp4' | 'webm'
   return { mimeType: '', ext: 'webm' };
 }
 
-const ALL_PRODUCT_IDS: PromoProductId[] = [
+const ALL_PRODUCT_IDS: BuiltinPromoProductId[] = [
   'spray',
   'pulmonar',
   'gel',
@@ -2290,8 +2390,8 @@ const ALL_PRODUCT_IDS: PromoProductId[] = [
   'inhalador',
 ];
 
-function buildInitialVoiceScripts(): Record<VoiceCacheKey, string> {
-  const map = {} as Record<VoiceCacheKey, string>;
+function buildInitialVoiceScripts(): Partial<Record<VoiceCacheKey, string>> {
+  const map: Partial<Record<VoiceCacheKey, string>> = {};
   ALL_PRODUCT_IDS.forEach((id) => {
     map[`${id}-corto`] = DEFAULT_VOICE_SCRIPTS[id];
     map[`${id}-informativo`] = EXPLANATORY_PRODUCT_DATA[id].voiceScript;
@@ -2299,8 +2399,8 @@ function buildInitialVoiceScripts(): Record<VoiceCacheKey, string> {
   return map;
 }
 
-function buildInitialCtaMap(): Record<VoiceCacheKey, CtaCopyState> {
-  const map = {} as Record<VoiceCacheKey, CtaCopyState>;
+function buildInitialCtaMap(): Partial<Record<VoiceCacheKey, CtaCopyState>> {
+  const map: Partial<Record<VoiceCacheKey, CtaCopyState>> = {};
   ALL_PRODUCT_IDS.forEach((id) => {
     map[`${id}-corto`] = PRODUCT_CONFIGS[id].defaultCta;
     const exp = EXPLANATORY_PRODUCT_DATA[id];
@@ -2316,8 +2416,8 @@ function buildInitialCtaMap(): Record<VoiceCacheKey, CtaCopyState> {
 function buildInitialPricingMap(
   targetProduct?: PromoProductId,
   overridePrices?: string[]
-): Record<PromoProductId, PresentationPriceItem[]> {
-  const map = {} as Record<PromoProductId, PresentationPriceItem[]>;
+): Partial<Record<PromoProductId, PresentationPriceItem[]>> {
+  const map: Partial<Record<PromoProductId, PresentationPriceItem[]>> = {};
   ALL_PRODUCT_IDS.forEach((id) => {
     const baseItems = EXPLANATORY_PRODUCT_DATA[id].defaultPricing.map((item, idx) => {
       if (targetProduct === id && overridePrices && overridePrices[idx]?.trim()) {
@@ -2333,8 +2433,8 @@ function buildInitialPricingMap(
 function buildInitialOrderInfoMap(
   targetProduct?: PromoProductId,
   overrideWhatsapp?: string
-): Record<PromoProductId, ProductOrderInfo> {
-  const map = {} as Record<PromoProductId, ProductOrderInfo>;
+): Partial<Record<PromoProductId, ProductOrderInfo>> {
+  const map: Partial<Record<PromoProductId, ProductOrderInfo>> = {};
   ALL_PRODUCT_IDS.forEach((id) => {
     const def = EXPLANATORY_PRODUCT_DATA[id].defaultOrderInfo;
     map[id] = {
@@ -2346,6 +2446,15 @@ function buildInitialOrderInfoMap(
   return map;
 }
 
+interface CustomPromoEntry {
+  templateId: string;
+  productId: `custom:${string}`;
+  item: CustomPromoProductInput;
+  shortConfig: PromoProductConfig;
+  explanatoryData: ExplanatoryProductData;
+  shortScript: string;
+}
+
 export function PromoVideoStudio({
   initialProductId,
   initialClipMode,
@@ -2354,6 +2463,9 @@ export function PromoVideoStudio({
   onExitCustomerView,
   initialWhatsapp,
   initialPrices,
+  customProducts = [],
+  requestedProductSelection = null,
+  onOpenInTemplates,
 }: PromoVideoStudioProps = {}) {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [productId, setProductId] = useState<PromoProductId>(initialProductId ?? 'gel');
@@ -2378,7 +2490,7 @@ export function PromoVideoStudio({
   const [useVoice, setUseVoice] = useState<boolean>(true);
   const [voiceId, setVoiceId] = useState<VoiceOptionId>('Kore');
   const [voiceScripts, setVoiceScripts] =
-    useState<Record<VoiceCacheKey, string>>(buildInitialVoiceScripts);
+    useState<Partial<Record<VoiceCacheKey, string>>>(buildInitialVoiceScripts);
   const [voiceBuffers, setVoiceBuffers] = useState<Partial<Record<VoiceCacheKey, AudioBuffer>>>({});
   const [voiceSourceLabel, setVoiceSourceLabel] = useState<Partial<Record<VoiceCacheKey, string>>>(
     {}
@@ -2388,19 +2500,21 @@ export function PromoVideoStudio({
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const [ctaByProduct, setCtaByProduct] =
-    useState<Record<VoiceCacheKey, CtaCopyState>>(buildInitialCtaMap);
+    useState<Partial<Record<VoiceCacheKey, CtaCopyState>>>(buildInitialCtaMap);
 
   const [pricingByProduct, setPricingByProduct] = useState<
-    Record<PromoProductId, PresentationPriceItem[]>
+    Partial<Record<PromoProductId, PresentationPriceItem[]>>
   >(() => buildInitialPricingMap(initialProductId, initialPrices));
 
   const [orderInfoByProduct, setOrderInfoByProduct] = useState<
-    Record<PromoProductId, ProductOrderInfo>
+    Partial<Record<PromoProductId, ProductOrderInfo>>
   >(() => buildInitialOrderInfoMap(initialProductId, initialWhatsapp));
 
   const [linkCopied, setLinkCopied] = useState<boolean>(false);
 
-  const [variantByProduct, setVariantByProduct] = useState<Record<PromoProductId, number>>({
+  const [variantByProduct, setVariantByProduct] = useState<
+    Partial<Record<PromoProductId, number>>
+  >({
     spray: 0,
     gel: 0,
     keratex: 0,
@@ -2411,12 +2525,24 @@ export function PromoVideoStudio({
   });
 
   const [assetsReady, setAssetsReady] = useState<boolean>(false);
+  const [customAssetsVersion, setCustomAssetsVersion] = useState<number>(0);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const assetsRef = useRef<LoadedAssets>({});
+  const customAssetsRef = useRef<
+    Record<
+      string,
+      {
+        productSrc: string | null;
+        labelSrc: string | null;
+        customProduct?: HTMLImageElement;
+        customLabel?: HTMLImageElement;
+      }
+    >
+  >({});
   const playTimeRef = useRef<number>(0);
   const rafRef = useRef<number | null>(null);
   const pendingAutoPlayRef = useRef<boolean>(false);
@@ -2428,17 +2554,143 @@ export function PromoVideoStudio({
   const musicFileInputRef = useRef<HTMLInputElement | null>(null);
   const voiceFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const customProductEntries = useMemo<CustomPromoEntry[]>(() => {
+    return customProducts.map((item) => ({
+      templateId: item.id,
+      productId: toCustomPromoProductId(item.id),
+      item,
+      shortConfig: buildCustomPromoConfig(item),
+      explanatoryData: buildCustomExplanatoryData(item),
+      shortScript: buildCustomShortVoiceScript(item),
+    }));
+  }, [customProducts]);
+
+  const customEntryMap = useMemo(() => {
+    const map = new Map<string, CustomPromoEntry>();
+    customProductEntries.forEach((entry) => map.set(entry.productId, entry));
+    return map;
+  }, [customProductEntries]);
+
+  useEffect(() => {
+    let active = true;
+    const validIds = new Set(customProducts.map((item) => item.id));
+    Object.keys(customAssetsRef.current).forEach((tplId) => {
+      if (!validIds.has(tplId)) {
+        delete customAssetsRef.current[tplId];
+      }
+    });
+
+    async function loadCustomAssets() {
+      let didUpdate = false;
+      await Promise.all(
+        customProducts.map(async (item) => {
+          const prev = customAssetsRef.current[item.id];
+          const prodSrc = item.productSrc || null;
+          const lblSrc = item.labelSrc || item.thumbDataUrl || null;
+          const nextEntry = {
+            productSrc: prodSrc,
+            labelSrc: lblSrc,
+            customProduct: prev?.productSrc === prodSrc ? prev?.customProduct : undefined,
+            customLabel: prev?.labelSrc === lblSrc ? prev?.customLabel : undefined,
+          };
+
+          const tasks: Promise<void>[] = [];
+          if (prodSrc && !nextEntry.customProduct) {
+            tasks.push(
+              loadImage(prodSrc)
+                .then((img) => {
+                  nextEntry.customProduct = img;
+                  didUpdate = true;
+                })
+                .catch(() => {})
+            );
+          }
+          if (lblSrc && !nextEntry.customLabel) {
+            tasks.push(
+              loadImage(lblSrc)
+                .then((img) => {
+                  nextEntry.customLabel = img;
+                  didUpdate = true;
+                })
+                .catch(() => {})
+            );
+          }
+          if (tasks.length > 0) {
+            await Promise.all(tasks);
+          }
+          if (active) {
+            customAssetsRef.current[item.id] = nextEntry;
+          }
+        })
+      );
+      if (active && didUpdate) {
+        setCustomAssetsVersion((v) => v + 1);
+      }
+    }
+
+    if (customProducts.length > 0) {
+      loadCustomAssets();
+    }
+    return () => {
+      active = false;
+    };
+  }, [customProducts]);
+
+  useEffect(() => {
+    if (!requestedProductSelection) return;
+    if (
+      isCustomPromoProductId(requestedProductSelection.productId) &&
+      !customEntryMap.has(requestedProductSelection.productId)
+    ) {
+      return;
+    }
+    if (isExporting) return;
+    setIsPlaying(false);
+    playTimeRef.current = 0;
+    setCurrentTime(0);
+    setExportSuccess(null);
+    setExportError(null);
+    setVoiceError(null);
+    setLinkCopied(false);
+    setProductId(requestedProductSelection.productId);
+  }, [customEntryMap, isExporting, requestedProductSelection]);
+
+  useEffect(() => {
+    if (isCustomPromoProductId(productId) && !customEntryMap.has(productId)) {
+      setProductId('gel');
+    }
+  }, [customEntryMap, productId]);
+
+  const activeCustomEntry = isCustomPromoProductId(productId)
+    ? customEntryMap.get(productId) ?? null
+    : null;
+  const effectiveBuiltinId: BuiltinPromoProductId = isCustomPromoProductId(productId)
+    ? 'gel'
+    : productId;
+
   const voiceCacheKey: VoiceCacheKey = `${productId}-${clipMode}`;
-  const baseShortConfig = PRODUCT_CONFIGS[productId];
+  const baseShortConfig = activeCustomEntry
+    ? activeCustomEntry.shortConfig
+    : PRODUCT_CONFIGS[effectiveBuiltinId];
   const productConfig = useMemo(() => {
     if (clipMode === 'informativo') {
-      return buildExplanatoryVideoConfig(productId, baseShortConfig);
+      return buildExplanatoryVideoConfig(
+        productId,
+        baseShortConfig,
+        activeCustomEntry?.explanatoryData
+      );
     }
     return baseShortConfig;
-  }, [baseShortConfig, clipMode, productId]);
+  }, [activeCustomEntry, baseShortConfig, clipMode, productId]);
 
-  const activePricing = pricingByProduct[productId];
-  const activeOrderInfo = orderInfoByProduct[productId];
+  const activePricing =
+    pricingByProduct[productId] ??
+    activeCustomEntry?.explanatoryData.defaultPricing ??
+    EXPLANATORY_PRODUCT_DATA[effectiveBuiltinId].defaultPricing;
+  const activeOrderInfo =
+    orderInfoByProduct[productId] ??
+    activeCustomEntry?.explanatoryData.defaultOrderInfo ??
+    EXPLANATORY_PRODUCT_DATA[effectiveBuiltinId].defaultOrderInfo;
   const variantIndex = clipMode === 'informativo' ? 0 : (variantByProduct[productId] ?? 0);
 
   const activeVariant = useMemo(() => {
@@ -2458,10 +2710,29 @@ export function PromoVideoStudio({
     };
   }, [activeOrderInfo, activePricing, clipMode, productConfig, productId, variantIndex]);
 
-  const activeCta = ctaByProduct[voiceCacheKey];
+  const activeCta =
+    ctaByProduct[voiceCacheKey] ??
+    (clipMode === 'informativo'
+      ? {
+          headline:
+            activeCustomEntry?.explanatoryData.ctaHeadline ??
+            EXPLANATORY_PRODUCT_DATA[effectiveBuiltinId].ctaHeadline,
+          subtext:
+            activeCustomEntry?.explanatoryData.ctaSubtext ??
+            EXPLANATORY_PRODUCT_DATA[effectiveBuiltinId].ctaSubtext,
+          buttonText:
+            activeCustomEntry?.explanatoryData.ctaButtonText ??
+            EXPLANATORY_PRODUCT_DATA[effectiveBuiltinId].ctaButtonText,
+        }
+      : baseShortConfig.defaultCta);
   const activeVoiceBuffer = voiceBuffers[voiceCacheKey] ?? null;
   const activeVoiceLabel = voiceSourceLabel[voiceCacheKey] ?? null;
-  const activeVoiceScript = voiceScripts[voiceCacheKey];
+  const activeVoiceScript =
+    voiceScripts[voiceCacheKey] ??
+    (clipMode === 'informativo'
+      ? activeCustomEntry?.explanatoryData.voiceScript ??
+        EXPLANATORY_PRODUCT_DATA[effectiveBuiltinId].voiceScript
+      : activeCustomEntry?.shortScript ?? DEFAULT_VOICE_SCRIPTS[effectiveBuiltinId]);
   const baseClipDurationSec =
     clipMode === 'informativo' ? EXPLANATORY_DURATION_SEC : BASE_DURATION_SEC;
 
@@ -2614,7 +2885,17 @@ export function PromoVideoStudio({
       mode: VideoAspectMode,
       totalSec: number = BASE_DURATION_SEC
     ) => {
-      const assets = assetsRef.current;
+      const customTemplateId = fromCustomPromoProductId(productId);
+      const customLoaded = customTemplateId
+        ? customAssetsRef.current[customTemplateId]
+        : undefined;
+      const assets: LoadedAssets = customLoaded
+        ? {
+            ...assetsRef.current,
+            customProduct: customLoaded.customProduct ?? customLoaded.customLabel,
+            customLabel: customLoaded.customLabel ?? customLoaded.customProduct,
+          }
+        : assetsRef.current;
       const baseCfg = productConfig;
       const cfg = {
         ...baseCfg,
@@ -3904,7 +4185,7 @@ export function PromoVideoStudio({
       ctx.fillStyle = cfg.accentColor;
       ctx.fillRect(0, height - 5 * scaleFactor, width * progressRatio, 5 * scaleFactor);
     },
-    [activeCta, activeOrderInfo, activeVariant, clipMode, productConfig, productId]
+    [activeCta, activeOrderInfo, activeVariant, clipMode, customAssetsVersion, productConfig, productId]
   );
 
   useEffect(() => {
@@ -3919,6 +4200,7 @@ export function PromoVideoStudio({
     assetsReady,
     aspectMode,
     currentTime,
+    customAssetsVersion,
     drawFrame,
     effectiveDurationSec,
     isExporting,
@@ -4107,7 +4389,7 @@ export function PromoVideoStudio({
     setExportError(null);
 
     const nextIndex = variantIndex + 1;
-    const nextVariant = buildVideoVariantForProduct(productId, PRODUCT_CONFIGS[productId], nextIndex);
+    const nextVariant = buildVideoVariantForProduct(productId, baseShortConfig, nextIndex);
 
     setVariantByProduct((prev) => ({
       ...prev,
@@ -4141,7 +4423,7 @@ export function PromoVideoStudio({
 
     setCtaByProduct((prev) => ({
       ...prev,
-      [voiceCacheKey]: PRODUCT_CONFIGS[productId].defaultCta,
+      [voiceCacheKey]: baseShortConfig.defaultCta,
     }));
 
     if (musicPreset !== 'none' && musicPreset !== 'custom') {
@@ -4358,7 +4640,7 @@ export function PromoVideoStudio({
     setCtaByProduct((prev) => ({
       ...prev,
       [voiceCacheKey]: {
-        ...prev[voiceCacheKey],
+        ...(prev[voiceCacheKey] ?? activeCta),
         ...patch,
       },
     }));
@@ -4367,7 +4649,7 @@ export function PromoVideoStudio({
   function updatePricingItem(index: number, patch: Partial<PresentationPriceItem>) {
     setPricingByProduct((prev) => ({
       ...prev,
-      [productId]: prev[productId].map((item, idx) =>
+      [productId]: (prev[productId] ?? activePricing).map((item, idx) =>
         idx === index ? { ...item, ...patch } : item
       ),
     }));
@@ -4377,7 +4659,7 @@ export function PromoVideoStudio({
     setOrderInfoByProduct((prev) => ({
       ...prev,
       [productId]: {
-        ...prev[productId],
+        ...(prev[productId] ?? activeOrderInfo),
         ...patch,
       },
     }));
@@ -4921,6 +5203,64 @@ export function PromoVideoStudio({
                   );
                 })}
               </div>
+              {customProductEntries.length > 0 && (
+                <div className="mt-2.5">
+                  <p className="text-[11px] font-medium text-emerald-800 mb-1.5 lg:text-right">
+                    Productos creados desde tus etiquetas ({customProductEntries.length})
+                  </p>
+                  <div
+                    role="tablist"
+                    aria-label="Seleccionar producto personalizado para video promocional"
+                    className="inline-flex flex-wrap items-center gap-1 p-1 bg-emerald-50 border border-emerald-200 rounded-lg"
+                  >
+                    {customProductEntries.map((entry) => {
+                      const isActive = productId === entry.productId;
+                      return (
+                        <button
+                          key={entry.productId}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          disabled={isExporting}
+                          onClick={() => handleSelectProduct(entry.productId)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                            isActive
+                              ? 'bg-emerald-800 text-white shadow-sm'
+                              : 'text-emerald-900 hover:bg-emerald-100'
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-current opacity-80" aria-hidden="true" />
+                          <span>{entry.shortConfig.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {!isCustomerView && onOpenInTemplates && (
+                <div className="mt-2 flex lg:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const customTplId = fromCustomPromoProductId(productId);
+                      if (customTplId) {
+                        onOpenInTemplates(customTplId);
+                        return;
+                      }
+                      const match = BUILTIN_VIDEO_TEMPLATE_SEEDS.find(
+                        (s) => s.videoProductId === productId
+                      );
+                      if (match) {
+                        onOpenInTemplates(match.templateId);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 hover:underline cursor-pointer"
+                  >
+                    <span>Ver o subir etiqueta en Plantillas 12×18</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Aspect Ratio Switcher */}
@@ -5684,9 +6024,15 @@ export function PromoVideoStudio({
                     )}
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Al abrir este enlace, tu cliente verá directo el video explicativo de 26s, los costos por presentación y el botón para pedir por WhatsApp.
-                </p>
+                {isCustomPromoProductId(productId) ? (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    Este espacio corresponde a un producto subido en tus etiquetas: las imágenes son privadas de tu estudio, así que exporta el video en 16:9, 9:16 o 1:1 para compartirlo por WhatsApp o redes.
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Al abrir este enlace, tu cliente verá directo el video explicativo de 26s, los costos por presentación y el botón para pedir por WhatsApp.
+                  </p>
+                )}
               </div>
             </div>
 
