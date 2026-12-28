@@ -69,6 +69,7 @@ import {
   type ProductOrderInfo,
   type VideoClipMode,
 } from '../utils/productCommercialDetails';
+import { ExternalVideosPanel } from './ExternalVideosPanel';
 
 export type VideoAspectMode = '16:9' | '9:16' | '1:1';
 export type { PromoProductId, VideoClipMode };
@@ -6093,6 +6094,11 @@ export function PromoVideoStudio({
             </div>
           </div>
         </div>
+
+        <ExternalVideosPanel
+          productId={productId}
+          productLabel={baseShortConfig.label}
+        />
       </div>
     </section>
   );
