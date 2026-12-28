@@ -60,7 +60,8 @@ service cloud.firestore {
         extras.keys().hasOnly([
           'showExpiry', 'expiryLabel', 'expiryValue', 'expiryBlankBox',
           'expiryX', 'expiryY', 'expiryScale',
-          'showBarcode', 'barcodeValue', 'barcodeX', 'barcodeY', 'barcodeScale'
+          'showBarcode', 'barcodeValue', 'barcodeX', 'barcodeY', 'barcodeScale',
+          'cornerRadiusMm'
         ]) &&
         extras.showExpiry is bool &&
         extras.expiryLabel is string && extras.expiryLabel.size() <= 24 &&
@@ -73,7 +74,8 @@ service cloud.firestore {
         extras.barcodeValue is string && extras.barcodeValue.size() <= 40 &&
         extras.barcodeX is number && extras.barcodeX >= 0 && extras.barcodeX <= 100 &&
         extras.barcodeY is number && extras.barcodeY >= 0 && extras.barcodeY <= 100 &&
-        extras.barcodeScale is number && extras.barcodeScale >= 0.5 && extras.barcodeScale <= 2.0;
+        extras.barcodeScale is number && extras.barcodeScale >= 0.5 && extras.barcodeScale <= 2.0 &&
+        (!('cornerRadiusMm' in extras) || (extras.cornerRadiusMm is number && extras.cornerRadiusMm >= 0 && extras.cornerRadiusMm <= 50));
     }
 
     function isValidUserProfile(data, userId) {

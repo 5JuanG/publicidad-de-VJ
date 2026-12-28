@@ -16,6 +16,7 @@ export interface LabelExtrasConfig {
   barcodeX: number; // % from left (0..100)
   barcodeY: number; // % from top (0..100)
   barcodeScale: number; // 0.6..1.6
+  cornerRadiusMm?: number; // 0..20 mm (rounded label corners)
 }
 
 export const DEFAULT_LABEL_EXTRAS: LabelExtrasConfig = {
@@ -31,7 +32,24 @@ export const DEFAULT_LABEL_EXTRAS: LabelExtrasConfig = {
   barcodeX: 58,
   barcodeY: 74,
   barcodeScale: 1,
+  cornerRadiusMm: 0,
 };
+
+/**
+ * Converts a corner radius in millimeters to target units (e.g. inches when unitsPerInch=1, px when unitsPerInch=300),
+ * clamped so it never exceeds half of the smallest label edge.
+ */
+export function getClampedCornerRadius(
+  labelWUnits: number,
+  labelHUnits: number,
+  radiusMm: number | undefined,
+  unitsPerInch: number
+): number {
+  const safeMm = Number.isFinite(Number(radiusMm)) ? Math.max(0, Number(radiusMm)) : 0;
+  if (safeMm <= 0) return 0;
+  const rawUnits = (safeMm / 25.4) * unitsPerInch;
+  return Math.min(rawUnits, Math.min(labelWUnits, labelHUnits) / 2);
+}
 
 /**
  * Standard Code 128 bar-width patterns (indices 0..106).

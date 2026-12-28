@@ -185,6 +185,14 @@ const POSITION_PRESETS = [
   { label: 'Sup. der.', x: 96, y: 8 },
 ];
 
+const CORNER_PRESETS = [
+  { label: 'Recta', mm: 0 },
+  { label: '2 mm', mm: 2 },
+  { label: '4 mm', mm: 4 },
+  { label: '6 mm', mm: 6 },
+  { label: '10 mm', mm: 10 },
+];
+
 export function LabelExtrasControls({
   extras,
   onChange,
@@ -194,9 +202,65 @@ export function LabelExtrasControls({
   onChange: (next: LabelExtrasConfig) => void;
   showPositionControls?: boolean;
 }) {
+  const cornerMm = Math.max(0, Number(extras.cornerRadiusMm ?? 0));
+
   return (
     <div className="space-y-3 pt-3 border-t border-slate-200">
-      <span className="block text-xs font-semibold text-slate-800">
+      {/* Rounded Corners Control */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="flex items-center gap-2 font-semibold text-slate-800">
+            <span
+              aria-hidden="true"
+              className="w-4 h-4 border-2 border-emerald-700 bg-emerald-50 inline-block shrink-0"
+              style={{ borderRadius: `${Math.min(cornerMm * 0.75, 7)}px` }}
+            />
+            <span>Esquinas redondeadas</span>
+          </span>
+          <span className="font-mono text-[11px] font-semibold text-emerald-800 tabular-nums">
+            {cornerMm === 0 ? 'Rectas (0 mm)' : `${cornerMm.toFixed(cornerMm % 1 === 0 ? 0 : 1)} mm`}
+          </span>
+        </div>
+
+        <input
+          type="range"
+          min={0}
+          max={20}
+          step={0.5}
+          value={cornerMm}
+          aria-label="Radio de esquinas redondeadas en milímetros"
+          onChange={(e) =>
+            onChange({ ...extras, cornerRadiusMm: Number(e.target.value) })
+          }
+          className="w-full accent-emerald-800"
+        />
+
+        <div className="flex flex-wrap gap-1.5">
+          {CORNER_PRESETS.map((preset) => {
+            const active = Math.abs(cornerMm - preset.mm) < 0.01;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => onChange({ ...extras, cornerRadiusMm: preset.mm })}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-emerald-800 text-white border-emerald-800'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="text-[11px] text-slate-500">
+          Se aplica en la vista previa y al descargar en PDF/PNG (con guía de corte punteada si está activa).
+        </p>
+      </div>
+
+      <span className="block text-xs font-semibold text-slate-800 pt-1">
         Espacio dentro de la etiqueta (caducidad y código de barras)
       </span>
 

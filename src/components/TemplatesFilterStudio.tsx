@@ -34,6 +34,7 @@ import { formatFriendlyFirebaseError } from '../firebase';
 import {
   DEFAULT_LABEL_EXTRAS,
   drawInsideExtrasOnCanvas,
+  getClampedCornerRadius,
   type LabelExtrasConfig,
 } from '../utils/labelExtras';
 import { compressImageFile, loadHtmlImage } from '../utils/imageCompression';
@@ -759,6 +760,12 @@ function ImageTemplateImposer({
 
     const uprightWPx = uprightWIn * PRINT_DPI;
     const uprightArtHPx = uprightHIn * PRINT_DPI;
+    const cornerRadiusPx = getClampedCornerRadius(
+      uprightWPx,
+      uprightArtHPx,
+      extras.cornerRadiusMm,
+      PRINT_DPI
+    );
 
     for (let r = 0; r < layout.rows; r++) {
       for (let c = 0; c < layout.cols; c++) {
@@ -772,6 +779,12 @@ function ImageTemplateImposer({
           ctx.translate(x, y);
         }
 
+        if (cornerRadiusPx > 0) {
+          ctx.beginPath();
+          ctx.roundRect(0, 0, uprightWPx, uprightArtHPx, cornerRadiusPx);
+          ctx.clip();
+        }
+
         // Draw artwork
         ctx.drawImage(img, 0, 0, uprightWPx, uprightArtHPx);
 
@@ -780,6 +793,17 @@ function ImageTemplateImposer({
           drawInsideExtrasOnCanvas(ctx, uprightWPx, uprightArtHPx, extras);
         }
         ctx.restore();
+
+        if (cornerRadiusPx > 0 && showCropMarks) {
+          ctx.save();
+          ctx.strokeStyle = '#64748B';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([14, 10]);
+          ctx.beginPath();
+          ctx.roundRect(x, y, cellWPx, cellHPx, cornerRadiusPx);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
 
@@ -1272,24 +1296,65 @@ function ImageTemplateImposer({
                 </span>
               </div>
               <div className="w-full flex justify-center bg-slate-50 rounded-lg p-3 border border-slate-100">
-                <svg
-                  viewBox={`0 0 ${uprightWIn} ${uprightHIn}`}
-                  className="w-full max-w-[420px] max-h-[220px] h-auto block shadow-xs rounded"
-                  role="img"
-                  aria-label={`Vista previa individual de ${name}`}
-                >
-                  <image
-                    href={labelSrc}
-                    x="0"
-                    y="0"
-                    width={uprightWIn}
-                    height={uprightHIn}
-                    preserveAspectRatio="none"
-                  />
-                  {hasExtras && (
-                    <InsideExtrasSvg w={uprightWIn} h={uprightHIn} extras={extras} />
-                  )}
-                </svg>
+                {(() => {
+                  const rIn = getClampedCornerRadius(
+                    uprightWIn,
+                    uprightHIn,
+                    extras.cornerRadiusMm,
+                    1
+                  );
+                  const singleClipId = `single-clip-${templateId}`;
+                  return (
+                    <svg
+                      viewBox={`0 0 ${uprightWIn} ${uprightHIn}`}
+                      className="w-full max-w-[420px] max-h-[220px] h-auto block drop-shadow-xs"
+                      role="img"
+                      aria-label={`Vista previa individual de ${name}`}
+                    >
+                      {rIn > 0 && (
+                        <defs>
+                          <clipPath id={singleClipId}>
+                            <rect
+                              x="0"
+                              y="0"
+                              width={uprightWIn}
+                              height={uprightHIn}
+                              rx={rIn}
+                              ry={rIn}
+                            />
+                          </clipPath>
+                        </defs>
+                      )}
+                      <g clipPath={rIn > 0 ? `url(#${singleClipId})` : undefined}>
+                        <image
+                          href={labelSrc}
+                          x="0"
+                          y="0"
+                          width={uprightWIn}
+                          height={uprightHIn}
+                          preserveAspectRatio="none"
+                        />
+                        {hasExtras && (
+                          <InsideExtrasSvg w={uprightWIn} h={uprightHIn} extras={extras} />
+                        )}
+                      </g>
+                      {rIn > 0 && (
+                        <rect
+                          x="0.008"
+                          y="0.008"
+                          width={Math.max(0.01, uprightWIn - 0.016)}
+                          height={Math.max(0.01, uprightHIn - 0.016)}
+                          rx={rIn}
+                          ry={rIn}
+                          fill="none"
+                          stroke="#64748B"
+                          strokeWidth="0.016"
+                          strokeDasharray="0.06 0.045"
+                        />
+                      )}
+                    </svg>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -1341,33 +1406,76 @@ function ImageTemplateImposer({
                   strokeDasharray="0.12 0.12"
                 />
 
-                {cells.map((cell) => (
-                  <g key={cell.key}>
-                    <g
-                      transform={
-                        orientation === 'rotated90'
-                          ? `translate(${cell.x}, ${cell.y + cellHIn}) rotate(-90)`
-                          : `translate(${cell.x}, ${cell.y})`
-                      }
-                    >
-                      <image
-                        href={labelSrc}
-                        x="0"
-                        y="0"
-                        width={uprightWIn}
-                        height={uprightHIn}
-                        preserveAspectRatio="none"
-                      />
-                      {hasExtras && (
-                        <InsideExtrasSvg
-                          w={uprightWIn}
-                          h={uprightHIn}
-                          extras={extras}
-                        />
+                {(() => {
+                  const rIn = getClampedCornerRadius(
+                    uprightWIn,
+                    uprightHIn,
+                    extras.cornerRadiusMm,
+                    1
+                  );
+                  const sheetClipId = `sheet-clip-${templateId}`;
+                  return (
+                    <>
+                      {rIn > 0 && (
+                        <defs>
+                          <clipPath id={sheetClipId}>
+                            <rect
+                              x="0"
+                              y="0"
+                              width={uprightWIn}
+                              height={uprightHIn}
+                              rx={rIn}
+                              ry={rIn}
+                            />
+                          </clipPath>
+                        </defs>
                       )}
-                    </g>
-                  </g>
-                ))}
+                      {cells.map((cell) => (
+                        <g key={cell.key}>
+                          <g
+                            transform={
+                              orientation === 'rotated90'
+                                ? `translate(${cell.x}, ${cell.y + cellHIn}) rotate(-90)`
+                                : `translate(${cell.x}, ${cell.y})`
+                            }
+                          >
+                            <g clipPath={rIn > 0 ? `url(#${sheetClipId})` : undefined}>
+                              <image
+                                href={labelSrc}
+                                x="0"
+                                y="0"
+                                width={uprightWIn}
+                                height={uprightHIn}
+                                preserveAspectRatio="none"
+                              />
+                              {hasExtras && (
+                                <InsideExtrasSvg
+                                  w={uprightWIn}
+                                  h={uprightHIn}
+                                  extras={extras}
+                                />
+                              )}
+                            </g>
+                          </g>
+                          {rIn > 0 && showCropMarks && (
+                            <rect
+                              x={cell.x}
+                              y={cell.y}
+                              width={cellWIn}
+                              height={cellHIn}
+                              rx={rIn}
+                              ry={rIn}
+                              fill="none"
+                              stroke="#64748B"
+                              strokeWidth="0.015"
+                              strokeDasharray="0.06 0.045"
+                            />
+                          )}
+                        </g>
+                      ))}
+                    </>
+                  );
+                })()}
 
                 {showCropMarks &&
                   cropLines.map((line) => (

@@ -10,6 +10,7 @@ import {
   DEFAULT_LABEL_EXTRAS,
   drawBarcodeOnCanvas,
   drawExpiryOnCanvas,
+  getClampedCornerRadius,
   type LabelExtrasConfig,
 } from '../utils/labelExtras';
 import { BarcodeSvg, ExpiryBadgeSvg, LabelExtrasControls } from './LabelExtrasSvg';
@@ -280,9 +281,20 @@ function renderSheetCanvas(params: {
       const x = startX + c * (cellWPx + gapPx);
       const y = startY + r * (cellHPx + gapPx);
 
+      const radiusPx = getClampedCornerRadius(
+        cellWPx,
+        cellHPx,
+        params.extras.cornerRadiusMm,
+        PRINT_DPI
+      );
+
       ctx.save();
       ctx.beginPath();
-      ctx.rect(x, y, cellWPx, cellHPx);
+      if (radiusPx > 0) {
+        ctx.roundRect(x, y, cellWPx, cellHPx, radiusPx);
+      } else {
+        ctx.rect(x, y, cellWPx, cellHPx);
+      }
       ctx.clip();
 
       if (params.orientation === 'rotated90') {
@@ -294,6 +306,17 @@ function renderSheetCanvas(params: {
         drawUprightLabelOnCanvas(ctx, cellWPx, cellHPx, params.stops, params.extras);
       }
       ctx.restore();
+
+      if (radiusPx > 0 && params.showCropMarks) {
+        ctx.save();
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([12, 9]);
+        ctx.beginPath();
+        ctx.roundRect(x, y, cellWPx, cellHPx, radiusPx);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       if (params.showCropMarks) {
         const markLen = 0.08 * PRINT_DPI;
@@ -1091,33 +1114,72 @@ export function LungOintmentSheetStudio({
 
                 <rect x="0" y="0" width={SHEET_W_IN} height={SHEET_H_IN} fill="#FFFFFF" />
 
-                {cells.map((cell) => (
-                  <g key={cell.key}>
-                    {orientation === 'rotated90' ? (
-                      <g
-                        transform={`translate(${cell.x}, ${cell.y + cellHIn}) rotate(-90)`}
-                      >
-                        <use
-                          href="#sheet-upright-label"
-                          x="0"
-                          y="0"
-                          width={cellHIn}
-                          height={cellWIn}
-                          preserveAspectRatio="none"
-                        />
+                {cells.map((cell) => {
+                  const rIn = getClampedCornerRadius(
+                    cellWIn,
+                    cellHIn,
+                    extras.cornerRadiusMm,
+                    1
+                  );
+                  const clipId = `tubo-clip-${cell.key}`;
+                  return (
+                    <g key={cell.key}>
+                      {rIn > 0 && (
+                        <defs>
+                          <clipPath id={clipId}>
+                            <rect
+                              x={cell.x}
+                              y={cell.y}
+                              width={cellWIn}
+                              height={cellHIn}
+                              rx={rIn}
+                              ry={rIn}
+                            />
+                          </clipPath>
+                        </defs>
+                      )}
+                      <g clipPath={rIn > 0 ? `url(#${clipId})` : undefined}>
+                        {orientation === 'rotated90' ? (
+                          <g
+                            transform={`translate(${cell.x}, ${cell.y + cellHIn}) rotate(-90)`}
+                          >
+                            <use
+                              href="#sheet-upright-label"
+                              x="0"
+                              y="0"
+                              width={cellHIn}
+                              height={cellWIn}
+                              preserveAspectRatio="none"
+                            />
+                          </g>
+                        ) : (
+                          <use
+                            href="#sheet-upright-label"
+                            x={cell.x}
+                            y={cell.y}
+                            width={cellWIn}
+                            height={cellHIn}
+                            preserveAspectRatio="none"
+                          />
+                        )}
                       </g>
-                    ) : (
-                      <use
-                        href="#sheet-upright-label"
-                        x={cell.x}
-                        y={cell.y}
-                        width={cellWIn}
-                        height={cellHIn}
-                        preserveAspectRatio="none"
-                      />
-                    )}
 
-                    {showCropMarks && (
+                      {rIn > 0 && showCropMarks && (
+                        <rect
+                          x={cell.x}
+                          y={cell.y}
+                          width={cellWIn}
+                          height={cellHIn}
+                          rx={rIn}
+                          ry={rIn}
+                          fill="none"
+                          stroke="#64748B"
+                          strokeWidth="0.015"
+                          strokeDasharray="0.06 0.045"
+                        />
+                      )}
+
+                      {showCropMarks && (
                       <g stroke="#64748B" strokeWidth="0.015" fill="none">
                         {/* TL */}
                         <line x1={cell.x - 0.1} y1={cell.y} x2={cell.x - 0.025} y2={cell.y} />
@@ -1164,7 +1226,8 @@ export function LungOintmentSheetStudio({
                       </g>
                     )}
                   </g>
-                ))}
+                  );
+                })}
               </svg>
             </div>
           </div>

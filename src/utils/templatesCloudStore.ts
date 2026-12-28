@@ -87,6 +87,7 @@ export function sanitizeExtras(raw?: Partial<LabelExtrasConfig>): LabelExtrasCon
     barcodeX: clamp(Number(raw?.barcodeX ?? base.barcodeX), 0, 100),
     barcodeY: clamp(Number(raw?.barcodeY ?? base.barcodeY), 0, 100),
     barcodeScale: clamp(Number(raw?.barcodeScale ?? base.barcodeScale), 0.5, 2.0),
+    cornerRadiusMm: clamp(Number(raw?.cornerRadiusMm ?? base.cornerRadiusMm ?? 0), 0, 50),
   };
 }
 
