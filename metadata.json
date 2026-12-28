@@ -1,0 +1,6 @@
+{
+  "name": "Gel Balsámico del Viejito John — Presentaciones",
+  "description": "Catálogo visual de presentaciones individuales de 90 grs, 300 grs y 700 grs para Gel Balsámico del Viejito John.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
