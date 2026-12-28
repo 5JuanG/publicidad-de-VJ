@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal non-PII owner profile used as the Master Gate parent document for a user's label templates.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user owning this workspace.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown inside the template studio.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace profile was last updated."
+        }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "CustomTemplate": {
+      "title": "CustomTemplate",
+      "description": "Metadata for a user-uploaded custom product label template ready for 12x18 imposition.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "enum": ["subidas"]
+        },
+        "labelWIn": {
+          "type": "number"
+        },
+        "labelHIn": {
+          "type": "number"
+        },
+        "naturalWidth": {
+          "type": "number"
+        },
+        "naturalHeight": {
+          "type": "number"
+        },
+        "hasLabel": {
+          "type": "boolean"
+        },
+        "hasProduct": {
+          "type": "boolean"
+        },
+        "labelChunkCount": {
+          "type": "number"
+        },
+        "productChunkCount": {
+          "type": "number"
+        },
+        "thumbDataUrl": {
+          "type": "string",
+          "maxLength": 32000
+        },
+        "extras": {
+          "type": "object",
+          "description": "Label expiry date and barcode overlay configuration."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "subtitle",
+        "category",
+        "labelWIn",
+        "labelHIn",
+        "naturalWidth",
+        "naturalHeight",
+        "hasLabel",
+        "hasProduct",
+        "labelChunkCount",
+        "productChunkCount",
+        "thumbDataUrl",
+        "extras",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TemplateAssetChunk": {
+      "title": "TemplateAssetChunk",
+      "description": "Compressed image data URL chunk stored in a subcollection to keep documents far below the 1 MB Firestore limit.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["label", "product"]
+        },
+        "index": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "kind", "index", "total", "mimeType", "data", "createdAt"]
+    },
+    "TemplatePreferences": {
+      "title": "TemplatePreferences",
+      "description": "Per-user preferences for built-in templates such as deleted built-in template IDs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedIds": {
+          "type": "array",
+          "description": "Bounded list of deleted built-in template IDs (max 20)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "deletedIds", "updatedAt"]
+    },
+    "BuiltinOverride": {
+      "title": "BuiltinOverride",
+      "description": "Per-user customization overrides for a built-in product template.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hasCustomLabel": {
+          "type": "boolean"
+        },
+        "labelRemoved": {
+          "type": "boolean"
+        },
+        "labelChunkCount": {
+          "type": "number"
+        },
+        "hasCustomProduct": {
+          "type": "boolean"
+        },
+        "productRemoved": {
+          "type": "boolean"
+        },
+        "productChunkCount": {
+          "type": "number"
+        },
+        "labelWIn": {
+          "type": "number"
+        },
+        "labelHIn": {
+          "type": "number"
+        },
+        "hasExtras": {
+          "type": "boolean"
+        },
+        "extras": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "hasCustomLabel",
+        "labelRemoved",
+        "labelChunkCount",
+        "hasCustomProduct",
+        "productRemoved",
+        "productChunkCount",
+        "labelWIn",
+        "labelHIn",
+        "hasExtras",
+        "extras",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Minimal non-PII owner profile anchoring private template collections."
+    },
+    "/users/{userId}/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/CustomTemplate" },
+      "description": "Metadata documents for user-uploaded custom label templates."
+    },
+    "/users/{userId}/templates/{templateId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/TemplateAssetChunk" },
+      "description": "Chunked compressed label and product images for a custom template."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/TemplatePreferences" },
+      "description": "Per-user list of deleted built-in template IDs (doc id: templates)."
+    },
+    "/users/{userId}/builtinOverrides/{templateId}": {
+      "schema": { "$ref": "#/entities/BuiltinOverride" },
+      "description": "Metadata overrides for built-in product templates."
+    },
+    "/users/{userId}/builtinOverrides/{templateId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/TemplateAssetChunk" },
+      "description": "Chunked compressed label and product image overrides for built-in templates."
+    }
+  }
+}

@@ -3,15 +3,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { jsPDF } from 'jspdf';
 import {
   Check,
+  Cloud,
+  CloudOff,
   Download,
   ImagePlus,
   Layers,
+  Loader2,
+  LogIn,
+  LogOut,
   Maximize2,
+  Minus,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -22,11 +29,24 @@ import {
 } from 'lucide-react';
 import { PulmonaryAmberJarStudio } from './PulmonaryAmberJarStudio';
 import { LungOintmentSheetStudio } from './LungOintmentSheetStudio';
+import { useFirebase } from './FirebaseProvider';
+import { formatFriendlyFirebaseError } from '../firebase';
 import {
   DEFAULT_LABEL_EXTRAS,
   drawInsideExtrasOnCanvas,
   type LabelExtrasConfig,
 } from '../utils/labelExtras';
+import { compressImageFile, loadHtmlImage } from '../utils/imageCompression';
+import {
+  createCloudCustomTemplate,
+  deleteCloudBuiltinOverride,
+  deleteCloudCustomTemplate,
+  loadCloudCustomTemplates,
+  loadCloudPreferences,
+  saveCloudBuiltinOverride,
+  saveCloudDeletedIds,
+  updateCloudCustomTemplate,
+} from '../utils/templatesCloudStore';
 import { InsideExtrasSvg, LabelExtrasControls } from './LabelExtrasSvg';
 
 export interface LightboxAsset {
@@ -51,6 +71,7 @@ interface CustomLabelTemplate {
   category: 'subidas';
   labelSrc: string | null;
   productSrc: string | null;
+  thumbDataUrl?: string;
   labelWIn: number;
   labelHIn: number;
   naturalWidth: number;
@@ -207,16 +228,22 @@ async function saveCustomTemplateToStorage(item: CustomLabelTemplate): Promise<v
       const store = tx.objectStore(IDB_STORE);
       store.put(item);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error ?? new Error('Error guardando en IndexedDB'));
     });
     db.close();
-  } catch {
+  } catch (idbError) {
     try {
-      const existing = await loadCustomTemplatesFromStorage();
-      const next = [item, ...existing.filter((t) => t.id !== item.id)];
+      const raw = localStorage.getItem(LS_FALLBACK_KEY);
+      const existing = raw ? (JSON.parse(raw) as CustomLabelTemplate[]) : [];
+      const next = [item, ...(Array.isArray(existing) ? existing.filter((t) => t.id !== item.id) : [])];
       localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(next));
     } catch {
-      // Ignore storage quota fallback errors
+      const msg = idbError instanceof Error ? idbError.message : '';
+      throw new Error(
+        msg.toLowerCase().includes('quota')
+          ? 'El almacenamiento local del navegador está lleno. Conecta tu cuenta de Google (Firebase) para guardar más etiquetas en la nube o elimina plantillas antiguas.'
+          : 'No se pudo guardar en el almacenamiento local del navegador. Conecta tu cuenta de Google (Firebase) para guardar en la nube.'
+      );
     }
   }
 }
@@ -305,24 +332,7 @@ async function savePrefsToStorage(prefs: TemplatePreferences): Promise<void> {
   }
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function loadHtmlImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('No se pudo cargar la imagen'));
-    img.src = src;
-  });
-}
+// Image loading & compression helpers are imported from ../utils/imageCompression
 
 function clamp(val: number, min: number, max: number) {
   return Math.min(max, Math.max(min, val));
@@ -339,6 +349,155 @@ function sanitizeFileSlug(name: string) {
   );
 }
 
+const CM_PER_IN = 2.54;
+const MIN_LABEL_W_CM = 1.5;
+const MAX_LABEL_W_CM = 28.5;
+const MIN_LABEL_H_CM = 1.5;
+const MAX_LABEL_H_CM = 43.0;
+
+function inToCm(inches: number): number {
+  return inches * CM_PER_IN;
+}
+
+function cmToIn(cm: number): number {
+  return cm / CM_PER_IN;
+}
+
+function formatCmInput(cm: number): string {
+  return Number(cm.toFixed(2)).toString();
+}
+
+interface CmDimensionInputProps {
+  label: string;
+  valueIn: number;
+  minCm: number;
+  maxCm: number;
+  onChangeIn: (nextIn: number) => void;
+  bgClass?: string;
+}
+
+function CmDimensionInput({
+  label,
+  valueIn,
+  minCm,
+  maxCm,
+  onChangeIn,
+  bgClass = 'bg-white',
+}: CmDimensionInputProps) {
+  const cmValue = inToCm(valueIn);
+  const [isFocused, setIsFocused] = useState(false);
+  const [draft, setDraft] = useState<string>(() => formatCmInput(cmValue));
+
+  useEffect(() => {
+    if (!isFocused) {
+      setDraft(formatCmInput(cmValue));
+    }
+  }, [cmValue, isFocused]);
+
+  function parseDraft(raw: string): number | null {
+    const normalized = raw.trim().replace(',', '.');
+    if (!normalized) return null;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  function handleTextChange(raw: string) {
+    // Allow free entry of digits, dot or comma while typing
+    if (!/^[0-9.,]*$/.test(raw)) return;
+    setDraft(raw);
+    const parsed = parseDraft(raw);
+    if (parsed !== null && parsed >= minCm && parsed <= maxCm) {
+      onChangeIn(Number(cmToIn(parsed).toFixed(4)));
+    }
+  }
+
+  function commitDraft() {
+    setIsFocused(false);
+    const parsed = parseDraft(draft);
+    if (parsed === null) {
+      setDraft(formatCmInput(cmValue));
+      return;
+    }
+    const clampedCm = clamp(Number(parsed.toFixed(2)), minCm, maxCm);
+    setDraft(formatCmInput(clampedCm));
+    onChangeIn(Number(cmToIn(clampedCm).toFixed(4)));
+  }
+
+  function handleStep(deltaCm: number) {
+    const current = parseDraft(draft) ?? cmValue;
+    const nextCm = clamp(Number((current + deltaCm).toFixed(2)), minCm, maxCm);
+    setDraft(formatCmInput(nextCm));
+    onChangeIn(Number(cmToIn(nextCm).toFixed(4)));
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-slate-700">{label}</span>
+        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+          ≈ {valueIn.toFixed(2)}"
+        </span>
+      </div>
+
+      <div
+        className={`flex items-stretch ${bgClass} border border-slate-300 rounded-xl overflow-hidden focus-within:border-emerald-700 focus-within:ring-2 focus-within:ring-emerald-800/20 transition-all`}
+      >
+        <button
+          type="button"
+          onClick={(e) => handleStep(e.shiftKey ? -0.5 : -0.1)}
+          aria-label={`Reducir ${label.toLowerCase()}`}
+          title="Reducir 0.1 cm (Shift: 0.5 cm)"
+          className="px-2.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+        >
+          <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+
+        <div className="flex-1 min-w-0 flex items-center border-x border-slate-200">
+          <input
+            type="text"
+            inputMode="decimal"
+            value={draft}
+            aria-label={`${label} en centímetros`}
+            onFocus={(e) => {
+              setIsFocused(true);
+              e.currentTarget.select();
+            }}
+            onBlur={commitDraft}
+            onChange={(e) => handleTextChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitDraft();
+                e.currentTarget.blur();
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                handleStep(e.shiftKey ? 0.5 : 0.1);
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                handleStep(e.shiftKey ? -0.5 : -0.1);
+              }
+            }}
+            className="w-full min-w-0 px-2.5 py-2 bg-transparent font-mono text-sm font-semibold text-slate-900 text-center tabular-nums focus:outline-none"
+          />
+          <span className="pr-2.5 text-xs font-semibold text-slate-500 select-none shrink-0">
+            cm
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={(e) => handleStep(e.shiftKey ? 0.5 : 0.1)}
+          aria-label={`Aumentar ${label.toLowerCase()}`}
+          title="Aumentar 0.1 cm (Shift: 0.5 cm)"
+          className="px-2.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface ImageTemplateImposerProps {
   templateId: string;
   name: string;
@@ -349,10 +508,18 @@ interface ImageTemplateImposerProps {
   initialHIn: number;
   initialExtras?: LabelExtrasConfig;
   isCustom: boolean;
-  onReplaceLabel: (dataUrl: string, wIn: number, hIn: number, natW: number, natH: number) => void;
+  onReplaceLabel: (
+    dataUrl: string,
+    wIn: number,
+    hIn: number,
+    natW: number,
+    natH: number,
+    thumbDataUrl?: string
+  ) => void;
   onRemoveLabel: () => void;
-  onReplaceProduct: (dataUrl: string) => void;
+  onReplaceProduct: (dataUrl: string, thumbDataUrl?: string) => void;
   onRemoveProduct: () => void;
+  onDimensionsChange?: (wIn: number, hIn: number) => void;
   onExtrasChange: (extras: LabelExtrasConfig) => void;
   onDeleteTemplate: () => void;
   onRestoreBuiltin?: () => void;
@@ -374,6 +541,7 @@ function ImageTemplateImposer({
   onRemoveLabel,
   onReplaceProduct,
   onRemoveProduct,
+  onDimensionsChange,
   onExtrasChange,
   onDeleteTemplate,
   onRestoreBuiltin,
@@ -396,6 +564,9 @@ function ImageTemplateImposer({
     setUprightWIn(initialWIn);
     setUprightHIn(initialHIn);
     setExtras(initialExtras ?? DEFAULT_LABEL_EXTRAS);
+  }, [templateId]);
+
+  useEffect(() => {
     setNaturalDims(null);
     if (!labelSrc) return;
     let cancelled = false;
@@ -411,35 +582,53 @@ function ImageTemplateImposer({
     return () => {
       cancelled = true;
     };
-  }, [templateId, labelSrc, initialWIn, initialHIn, initialExtras]);
+  }, [templateId, labelSrc]);
 
   function handleUpdateExtras(next: LabelExtrasConfig) {
     setExtras(next);
     onExtrasChange(next);
   }
 
+  const [assetError, setAssetError] = useState<string | null>(null);
+
   async function handleLabelInputChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const dataUrl = await readFileAsDataUrl(file);
-    const img = await loadHtmlImage(dataUrl);
-    const w = img.naturalWidth || 1200;
-    const h = img.naturalHeight || 600;
-    const ratio = w / h;
-    const nextW = uprightWIn || 4.0;
-    const nextH = clamp(Number((nextW / ratio).toFixed(2)), 0.6, 16);
-    setUprightWIn(nextW);
-    setUprightHIn(nextH);
-    onReplaceLabel(dataUrl, nextW, nextH, w, h);
+    setAssetError(null);
+    try {
+      const compressed = await compressImageFile(file, 'label');
+      const w = compressed.naturalWidth || 1200;
+      const h = compressed.naturalHeight || 600;
+      const ratio = w / h;
+      const nextW = uprightWIn || 4.0;
+      const nextH = clamp(Number((nextW / ratio).toFixed(2)), 0.6, 16);
+      setUprightWIn(nextW);
+      setUprightHIn(nextH);
+      onReplaceLabel(
+        compressed.dataUrl,
+        nextW,
+        nextH,
+        w,
+        h,
+        compressed.thumbDataUrl
+      );
+    } catch (err) {
+      setAssetError(err instanceof Error ? err.message : 'No se pudo procesar la etiqueta.');
+    }
   }
 
   async function handleProductInputChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const dataUrl = await readFileAsDataUrl(file);
-    onReplaceProduct(dataUrl);
+    setAssetError(null);
+    try {
+      const compressed = await compressImageFile(file, 'product');
+      onReplaceProduct(compressed.dataUrl, compressed.thumbDataUrl);
+    } catch (err) {
+      setAssetError(err instanceof Error ? err.message : 'No se pudo procesar la foto del producto.');
+    }
   }
 
   const hasExtras = extras.showExpiry || extras.showBarcode;
@@ -511,31 +700,43 @@ function ImageTemplateImposer({
     return lines;
   }, [layout, cellWIn, cellHIn, gapIn]);
 
-  function handleWidthChange(nextRaw: number) {
-    if (!Number.isFinite(nextRaw)) return;
-    const nextW = clamp(Number(nextRaw.toFixed(2)), 0.8, 11);
-    setUprightWIn(nextW);
+  function handleWidthChange(nextRawIn: number) {
+    if (!Number.isFinite(nextRawIn)) return;
+    const nextW = clamp(Number(nextRawIn.toFixed(4)), cmToIn(MIN_LABEL_W_CM), cmToIn(MAX_LABEL_W_CM));
+    let nextH = uprightHIn;
     if (keepRatio && naturalDims) {
       const ratio = naturalDims.w / naturalDims.h;
-      setUprightHIn(clamp(Number((nextW / ratio).toFixed(2)), 0.6, 16));
+      nextH = clamp(Number((nextW / ratio).toFixed(4)), cmToIn(MIN_LABEL_H_CM), cmToIn(MAX_LABEL_H_CM));
     }
+    setUprightWIn(nextW);
+    setUprightHIn(nextH);
+    onDimensionsChange?.(Number(nextW.toFixed(3)), Number(nextH.toFixed(3)));
   }
 
-  function handleHeightChange(nextRaw: number) {
-    if (!Number.isFinite(nextRaw)) return;
-    const nextH = clamp(Number(nextRaw.toFixed(2)), 0.6, 16);
-    setUprightHIn(nextH);
+  function handleHeightChange(nextRawIn: number) {
+    if (!Number.isFinite(nextRawIn)) return;
+    const nextH = clamp(Number(nextRawIn.toFixed(4)), cmToIn(MIN_LABEL_H_CM), cmToIn(MAX_LABEL_H_CM));
+    let nextW = uprightWIn;
     if (keepRatio && naturalDims) {
       const ratio = naturalDims.w / naturalDims.h;
-      setUprightWIn(clamp(Number((nextH * ratio).toFixed(2)), 0.8, 11));
+      nextW = clamp(Number((nextH * ratio).toFixed(4)), cmToIn(MIN_LABEL_W_CM), cmToIn(MAX_LABEL_W_CM));
     }
+    setUprightWIn(nextW);
+    setUprightHIn(nextH);
+    onDimensionsChange?.(Number(nextW.toFixed(3)), Number(nextH.toFixed(3)));
   }
 
   function handleFitOriginalRatio() {
     if (!naturalDims) return;
     const ratio = naturalDims.w / naturalDims.h;
     setKeepRatio(true);
-    setUprightHIn(clamp(Number((uprightWIn / ratio).toFixed(2)), 0.6, 16));
+    const nextH = clamp(
+      Number((uprightWIn / ratio).toFixed(4)),
+      cmToIn(MIN_LABEL_H_CM),
+      cmToIn(MAX_LABEL_H_CM)
+    );
+    setUprightHIn(nextH);
+    onDimensionsChange?.(Number(uprightWIn.toFixed(3)), Number(nextH.toFixed(3)));
   }
 
   async function renderImposedSheetCanvas(): Promise<HTMLCanvasElement> {
@@ -670,6 +871,19 @@ function ImageTemplateImposer({
 
   return (
     <div className="space-y-8">
+      {assetError && (
+        <div className="flex items-center justify-between gap-3 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5">
+          <span>{assetError}</span>
+          <button
+            type="button"
+            onClick={() => setAssetError(null)}
+            aria-label="Cerrar aviso"
+            className="text-rose-500 hover:text-rose-800 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {/* Paired Product + Label Cards with Edit & Remove Actions */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <article className="bg-slate-50 border border-slate-200 rounded-2xl p-5 flex items-center gap-4">
@@ -777,7 +991,7 @@ function ImageTemplateImposer({
               </span>
               <p className="font-mono text-xs text-slate-800 tabular-nums mt-0.5">
                 {labelSrc
-                  ? `${uprightWIn.toFixed(2)}" × ${uprightHIn.toFixed(2)}" (${(uprightWIn * 2.54).toFixed(1)} × ${(uprightHIn * 2.54).toFixed(1)} cm)`
+                  ? `${inToCm(uprightWIn).toFixed(1)} × ${inToCm(uprightHIn).toFixed(1)} cm (${uprightWIn.toFixed(2)}" × ${uprightHIn.toFixed(2)}")`
                   : 'Sin etiqueta asignada'}
               </p>
             </div>
@@ -842,10 +1056,10 @@ function ImageTemplateImposer({
       {/* Main Imposition Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-5 space-y-5 bg-slate-50 border border-slate-200 rounded-2xl p-6">
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800">
-                Medida de etiqueta (pulgadas)
+                Medida de etiqueta (cm)
               </span>
               {naturalDims && (
                 <button
@@ -858,35 +1072,29 @@ function ImageTemplateImposer({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block space-y-1 text-xs text-slate-600">
-                <span>Ancho (pulg.)</span>
-                <input
-                  type="number"
-                  step="0.05"
-                  min={0.8}
-                  max={11}
-                  value={uprightWIn}
-                  onChange={(e) => handleWidthChange(parseFloat(e.target.value))}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono text-sm text-slate-900 tabular-nums focus:outline-2 focus:outline-emerald-800"
-                />
-              </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <CmDimensionInput
+                label="Ancho"
+                valueIn={uprightWIn}
+                minCm={MIN_LABEL_W_CM}
+                maxCm={MAX_LABEL_W_CM}
+                onChangeIn={handleWidthChange}
+              />
 
-              <label className="block space-y-1 text-xs text-slate-600">
-                <span>Alto (pulg.)</span>
-                <input
-                  type="number"
-                  step="0.05"
-                  min={0.6}
-                  max={16}
-                  value={uprightHIn}
-                  onChange={(e) => handleHeightChange(parseFloat(e.target.value))}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono text-sm text-slate-900 tabular-nums focus:outline-2 focus:outline-emerald-800"
-                />
-              </label>
+              <CmDimensionInput
+                label="Alto"
+                valueIn={uprightHIn}
+                minCm={MIN_LABEL_H_CM}
+                maxCm={MAX_LABEL_H_CM}
+                onChangeIn={handleHeightChange}
+              />
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+            <p className="text-[11px] text-slate-500">
+              Escribe con punto o coma, o usa − / + (Shift + clic avanza 0.5 cm).
+            </p>
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-0.5">
               <input
                 type="checkbox"
                 checked={keepRatio}
@@ -994,8 +1202,10 @@ function ImageTemplateImposer({
               </span>
             </div>
             <div className="text-right font-mono text-xs text-slate-600 tabular-nums">
+              <div className="font-semibold text-slate-800">
+                {inToCm(cellWIn).toFixed(1)} × {inToCm(cellHIn).toFixed(1)} cm
+              </div>
               <div>{cellWIn.toFixed(2)}" × {cellHIn.toFixed(2)}"</div>
-              <div>{(cellWIn * 2.54).toFixed(1)} × {(cellHIn * 2.54).toFixed(1)} cm</div>
             </div>
           </div>
 
@@ -1058,7 +1268,7 @@ function ImageTemplateImposer({
                   Vista previa de 1 etiqueta (caducidad y código dentro)
                 </span>
                 <span className="font-mono tabular-nums">
-                  {uprightWIn.toFixed(2)}" × {uprightHIn.toFixed(2)}"
+                  {inToCm(uprightWIn).toFixed(1)} × {inToCm(uprightHIn).toFixed(1)} cm ({uprightWIn.toFixed(2)}" × {uprightHIn.toFixed(2)}")
                 </span>
               </div>
               <div className="w-full flex justify-center bg-slate-50 rounded-lg p-3 border border-slate-100">
@@ -1181,8 +1391,26 @@ function ImageTemplateImposer({
 }
 
 export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioProps) {
+  const {
+    user,
+    authReady,
+    isAuthenticating,
+    authError,
+    clearAuthError,
+    signInWithGoogle,
+    signOutUser,
+  } = useFirebase();
+  const isCloudReady = Boolean(authReady && user && user.emailVerified);
+  const cloudUid = isCloudReady ? user!.uid : null;
+
   const [customTemplates, setCustomTemplates] = useState<CustomLabelTemplate[]>([]);
+  const [localTemplatesForMigration, setLocalTemplatesForMigration] = useState<CustomLabelTemplate[]>([]);
   const [prefs, setPrefs] = useState<TemplatePreferences>({ deletedIds: [], overrides: {} });
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [isMigratingLocal, setIsMigratingLocal] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<FilterCategory>('todas');
   const [selectedId, setSelectedId] = useState<string>('pulmonar-ambar');
@@ -1192,7 +1420,11 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
   const [uploadName, setUploadName] = useState('');
   const [uploadSubtitle, setUploadSubtitle] = useState('');
   const [uploadLabelSrc, setUploadLabelSrc] = useState<string | null>(null);
+  const [uploadLabelThumb, setUploadLabelThumb] = useState<string>('');
+  const [uploadLabelBytes, setUploadLabelBytes] = useState<number>(0);
   const [uploadProductSrc, setUploadProductSrc] = useState<string | null>(null);
+  const [uploadProductThumb, setUploadProductThumb] = useState<string>('');
+  const [uploadProductBytes, setUploadProductBytes] = useState<number>(0);
   const [uploadNaturalDims, setUploadNaturalDims] = useState<{ w: number; h: number }>({
     w: 1200,
     h: 600,
@@ -1203,26 +1435,59 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
   const [uploadExtras, setUploadExtras] = useState<LabelExtrasConfig>(DEFAULT_LABEL_EXTRAS);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSavingUpload, setIsSavingUpload] = useState(false);
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
+
+  const extrasDebounceRef = useRef<Record<string, number>>({});
+
+  const refreshFromSource = useCallback(async () => {
+    setSyncError(null);
+    if (cloudUid) {
+      setIsSyncingCloud(true);
+      try {
+        const [cloudCustom, cloudPrefs, localCustom] = await Promise.all([
+          loadCloudCustomTemplates(cloudUid),
+          loadCloudPreferences(cloudUid),
+          loadCustomTemplatesFromStorage(),
+        ]);
+        setCustomTemplates(cloudCustom);
+        setPrefs(cloudPrefs);
+        const cloudIds = new Set(cloudCustom.map((t) => t.id));
+        setLocalTemplatesForMigration(localCustom.filter((t) => !cloudIds.has(t.id)));
+      } catch (err) {
+        setSyncError(formatFriendlyFirebaseError(err));
+      } finally {
+        setIsSyncingCloud(false);
+      }
+    } else {
+      const [loadedCustom, loadedPrefs] = await Promise.all([
+        loadCustomTemplatesFromStorage(),
+        loadPrefsFromStorage(),
+      ]);
+      setCustomTemplates(loadedCustom);
+      setPrefs(loadedPrefs);
+      setLocalTemplatesForMigration([]);
+    }
+  }, [cloudUid]);
 
   useEffect(() => {
-    let active = true;
-    Promise.all([loadCustomTemplatesFromStorage(), loadPrefsFromStorage()]).then(
-      ([loadedCustom, loadedPrefs]) => {
-        if (active) {
-          setCustomTemplates(loadedCustom);
-          setPrefs(loadedPrefs);
-        }
-      }
-    );
+    if (!authReady) return;
+    refreshFromSource();
+  }, [authReady, refreshFromSource]);
+
+  useEffect(() => {
     return () => {
-      active = false;
+      Object.values(extrasDebounceRef.current).forEach((timerId) =>
+        window.clearTimeout(timerId)
+      );
     };
   }, []);
 
   function updatePrefs(updater: (prev: TemplatePreferences) => TemplatePreferences) {
     setPrefs((prev) => {
       const next = updater(prev);
-      savePrefsToStorage(next);
+      if (!cloudUid) {
+        savePrefsToStorage(next);
+      }
       return next;
     });
   }
@@ -1289,7 +1554,7 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
     const customs: StudioTemplateItem[] = customTemplates.map((item) => ({
       kind: 'custom-image' as const,
       ...item,
-      thumbnailSrc: item.productSrc || item.labelSrc,
+      thumbnailSrc: item.productSrc || item.thumbDataUrl || item.labelSrc,
       badge: 'Subida',
     }));
 
@@ -1322,18 +1587,21 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
 
   async function handleLabelFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setUploadError(null);
+    setIsProcessingImage(true);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const img = await loadHtmlImage(dataUrl);
-      const w = img.naturalWidth || 1200;
-      const h = img.naturalHeight || 600;
+      const compressed = await compressImageFile(file, 'label');
+      const w = compressed.naturalWidth || 1200;
+      const h = compressed.naturalHeight || 600;
       const ratio = w / h;
       const defaultW = 4.0;
       const defaultH = clamp(Number((defaultW / ratio).toFixed(2)), 0.8, 6.0);
 
-      setUploadLabelSrc(dataUrl);
+      setUploadLabelSrc(compressed.dataUrl);
+      setUploadLabelThumb(compressed.thumbDataUrl);
+      setUploadLabelBytes(compressed.byteEstimate);
       setUploadNaturalDims({ w, h });
       setUploadWIn(defaultW);
       setUploadHIn(defaultH);
@@ -1341,46 +1609,67 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
         const cleanName = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
         if (cleanName) setUploadName(cleanName);
       }
-    } catch {
-      setUploadError('No se pudo cargar la imagen de la etiqueta. Intenta con PNG, JPG o WebP.');
+    } catch (err) {
+      setUploadError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar la imagen de la etiqueta. Intenta con PNG, JPG o WebP.'
+      );
+    } finally {
+      setIsProcessingImage(false);
     }
   }
 
   async function handleProductFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setUploadError(null);
+    setIsProcessingImage(true);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setUploadProductSrc(dataUrl);
-    } catch {
-      setUploadError('No se pudo cargar la fotografía del producto.');
+      const compressed = await compressImageFile(file, 'product');
+      setUploadProductSrc(compressed.dataUrl);
+      setUploadProductThumb(compressed.thumbDataUrl);
+      setUploadProductBytes(compressed.byteEstimate);
+    } catch (err) {
+      setUploadError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar la fotografía del producto.'
+      );
+    } finally {
+      setIsProcessingImage(false);
     }
   }
 
-  function handleUploadWChange(val: number) {
-    if (!Number.isFinite(val)) return;
-    const nextW = clamp(Number(val.toFixed(2)), 0.8, 11);
+  function handleUploadWChange(valIn: number) {
+    if (!Number.isFinite(valIn)) return;
+    const nextW = clamp(Number(valIn.toFixed(4)), cmToIn(MIN_LABEL_W_CM), cmToIn(MAX_LABEL_W_CM));
     setUploadWIn(nextW);
     if (uploadLockRatio && uploadNaturalDims.h > 0) {
       const ratio = uploadNaturalDims.w / uploadNaturalDims.h;
-      setUploadHIn(clamp(Number((nextW / ratio).toFixed(2)), 0.6, 16));
+      setUploadHIn(
+        clamp(Number((nextW / ratio).toFixed(4)), cmToIn(MIN_LABEL_H_CM), cmToIn(MAX_LABEL_H_CM))
+      );
     }
   }
 
-  function handleUploadHChange(val: number) {
-    if (!Number.isFinite(val)) return;
-    const nextH = clamp(Number(val.toFixed(2)), 0.6, 16);
+  function handleUploadHChange(valIn: number) {
+    if (!Number.isFinite(valIn)) return;
+    const nextH = clamp(Number(valIn.toFixed(4)), cmToIn(MIN_LABEL_H_CM), cmToIn(MAX_LABEL_H_CM));
     setUploadHIn(nextH);
     if (uploadLockRatio && uploadNaturalDims.w > 0) {
       const ratio = uploadNaturalDims.w / uploadNaturalDims.h;
-      setUploadWIn(clamp(Number((nextH * ratio).toFixed(2)), 0.8, 11));
+      setUploadWIn(
+        clamp(Number((nextH * ratio).toFixed(4)), cmToIn(MIN_LABEL_W_CM), cmToIn(MAX_LABEL_W_CM))
+      );
     }
   }
 
   async function handleSaveNewTemplate(e: FormEvent) {
     e.preventDefault();
     setUploadError(null);
+    setSyncError(null);
 
     if (!uploadName.trim()) {
       setUploadError('Escribe el nombre del producto para identificar la plantilla.');
@@ -1393,26 +1682,50 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
 
     setIsSavingUpload(true);
     try {
-      const newTemplate: CustomLabelTemplate = {
-        id: `custom-${Date.now()}`,
-        name: uploadName.trim(),
-        subtitle:
-          uploadSubtitle.trim() ||
-          `Etiqueta personalizada · ${uploadWIn.toFixed(2)}" × ${uploadHIn.toFixed(2)}"`,
-        category: 'subidas',
-        labelSrc: uploadLabelSrc,
-        productSrc: uploadProductSrc,
-        labelWIn: uploadWIn,
-        labelHIn: uploadHIn,
-        naturalWidth: uploadNaturalDims.w,
-        naturalHeight: uploadNaturalDims.h,
-        extras: uploadExtras,
-        createdAt: Date.now(),
-      };
+      const thumb = uploadProductThumb || uploadLabelThumb;
+      const newSubtitle =
+        uploadSubtitle.trim() ||
+        `Etiqueta personalizada · ${uploadWIn.toFixed(2)}" × ${uploadHIn.toFixed(2)}"`;
 
-      await saveCustomTemplateToStorage(newTemplate);
-      setCustomTemplates((prev) => [newTemplate, ...prev]);
-      setSelectedId(newTemplate.id);
+      let savedTemplate: CustomLabelTemplate;
+
+      if (cloudUid) {
+        const cloudSaved = await createCloudCustomTemplate(cloudUid, {
+          name: uploadName.trim(),
+          subtitle: newSubtitle,
+          labelSrc: uploadLabelSrc,
+          productSrc: uploadProductSrc,
+          thumbDataUrl: thumb,
+          labelWIn: uploadWIn,
+          labelHIn: uploadHIn,
+          naturalWidth: uploadNaturalDims.w,
+          naturalHeight: uploadNaturalDims.h,
+          extras: uploadExtras,
+        });
+        savedTemplate = cloudSaved;
+        setSyncNotice(`"${cloudSaved.name}" guardada en Firebase.`);
+        window.setTimeout(() => setSyncNotice(null), 3500);
+      } else {
+        savedTemplate = {
+          id: `custom-${Date.now()}`,
+          name: uploadName.trim(),
+          subtitle: newSubtitle,
+          category: 'subidas',
+          labelSrc: uploadLabelSrc,
+          productSrc: uploadProductSrc,
+          thumbDataUrl: thumb,
+          labelWIn: uploadWIn,
+          labelHIn: uploadHIn,
+          naturalWidth: uploadNaturalDims.w,
+          naturalHeight: uploadNaturalDims.h,
+          extras: uploadExtras,
+          createdAt: Date.now(),
+        };
+        await saveCustomTemplateToStorage(savedTemplate);
+      }
+
+      setCustomTemplates((prev) => [savedTemplate, ...prev]);
+      setSelectedId(savedTemplate.id);
       setCategoryFilter('todas');
       setSearchQuery('');
       setShowUploadForm(false);
@@ -1421,24 +1734,83 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
       setUploadName('');
       setUploadSubtitle('');
       setUploadLabelSrc(null);
+      setUploadLabelThumb('');
+      setUploadLabelBytes(0);
       setUploadProductSrc(null);
+      setUploadProductThumb('');
+      setUploadProductBytes(0);
       setUploadExtras(DEFAULT_LABEL_EXTRAS);
+    } catch (err) {
+      setUploadError(formatFriendlyFirebaseError(err));
     } finally {
       setIsSavingUpload(false);
     }
   }
 
+  async function handleMigrateLocalToCloud() {
+    if (!cloudUid || localTemplatesForMigration.length === 0 || isMigratingLocal) return;
+    setIsMigratingLocal(true);
+    setSyncError(null);
+    let migratedCount = 0;
+    const migratedItems: CustomLabelTemplate[] = [];
+    try {
+      for (const tpl of localTemplatesForMigration) {
+        const cloudSaved = await createCloudCustomTemplate(cloudUid, {
+          id: tpl.id,
+          name: tpl.name,
+          subtitle: tpl.subtitle,
+          labelSrc: tpl.labelSrc,
+          productSrc: tpl.productSrc,
+          thumbDataUrl: tpl.thumbDataUrl,
+          labelWIn: tpl.labelWIn,
+          labelHIn: tpl.labelHIn,
+          naturalWidth: tpl.naturalWidth,
+          naturalHeight: tpl.naturalHeight,
+          extras: tpl.extras,
+        });
+        migratedItems.push(cloudSaved);
+        migratedCount += 1;
+      }
+      setCustomTemplates((prev) => {
+        const existingIds = new Set(prev.map((x) => x.id));
+        return [...migratedItems.filter((x) => !existingIds.has(x.id)), ...prev];
+      });
+      setLocalTemplatesForMigration([]);
+      setSyncNotice(`${migratedCount} plantilla(s) local(es) respaldadas en Firebase.`);
+      window.setTimeout(() => setSyncNotice(null), 4000);
+    } catch (err) {
+      setSyncError(formatFriendlyFirebaseError(err));
+    } finally {
+      setIsMigratingLocal(false);
+    }
+  }
+
   async function handleDeleteTemplate(item: StudioTemplateItem) {
+    setSyncError(null);
     if (item.kind === 'custom-image') {
-      await deleteCustomTemplateFromStorage(item.id);
-      setCustomTemplates((prev) => prev.filter((t) => t.id !== item.id));
+      try {
+        if (cloudUid) {
+          await deleteCloudCustomTemplate(cloudUid, item.id);
+        } else {
+          await deleteCustomTemplateFromStorage(item.id);
+        }
+        setCustomTemplates((prev) => prev.filter((t) => t.id !== item.id));
+      } catch (err) {
+        setSyncError(formatFriendlyFirebaseError(err));
+        return;
+      }
     } else {
-      updatePrefs((prev) => ({
-        ...prev,
-        deletedIds: prev.deletedIds.includes(item.id)
-          ? prev.deletedIds
-          : [...prev.deletedIds, item.id],
-      }));
+      const nextDeleted = prefs.deletedIds.includes(item.id)
+        ? prefs.deletedIds
+        : [...prefs.deletedIds, item.id];
+      updatePrefs((prev) => ({ ...prev, deletedIds: nextDeleted }));
+      if (cloudUid) {
+        try {
+          await saveCloudDeletedIds(cloudUid, nextDeleted);
+        } catch (err) {
+          setSyncError(formatFriendlyFirebaseError(err));
+        }
+      }
     }
     if (selectedId === item.id) {
       const nextFallback = allTemplates.find((t) => t.id !== item.id);
@@ -1446,37 +1818,84 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
     }
   }
 
-  async function handleUpdateCustomTemplate(
+  function handleUpdateCustomTemplate(
     id: string,
-    patch: Partial<CustomLabelTemplate>
+    patch: Partial<CustomLabelTemplate>,
+    options?: { debounce?: boolean }
   ) {
+    setSyncError(null);
     setCustomTemplates((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
         const updated = { ...item, ...patch };
-        saveCustomTemplateToStorage(updated);
+        if (!cloudUid) {
+          saveCustomTemplateToStorage(updated).catch((err) => {
+            setSyncError(formatFriendlyFirebaseError(err));
+          });
+        }
         return updated;
       })
     );
+
+    if (cloudUid) {
+      const persist = () => {
+        updateCloudCustomTemplate(cloudUid, id, patch).catch((err) => {
+          setSyncError(formatFriendlyFirebaseError(err));
+        });
+      };
+      if (options?.debounce) {
+        const key = `custom-${id}`;
+        if (extrasDebounceRef.current[key]) {
+          window.clearTimeout(extrasDebounceRef.current[key]);
+        }
+        extrasDebounceRef.current[key] = window.setTimeout(persist, 900);
+      } else {
+        persist();
+      }
+    }
   }
 
   function handleUpdateBuiltinOverride(
     id: string,
-    patch: Partial<BuiltinTemplateOverride>
+    patch: Partial<BuiltinTemplateOverride>,
+    options?: { debounce?: boolean }
   ) {
+    setSyncError(null);
+    const merged: BuiltinTemplateOverride = {
+      ...prefs.overrides[id],
+      ...patch,
+    };
     updatePrefs((prev) => ({
       ...prev,
       overrides: {
         ...prev.overrides,
-        [id]: {
-          ...prev.overrides[id],
-          ...patch,
-        },
+        [id]: merged,
       },
     }));
+
+    if (cloudUid) {
+      const persist = () => {
+        saveCloudBuiltinOverride(cloudUid, id, merged, {
+          labelSrc: 'labelSrc' in patch,
+          productSrc: 'productSrc' in patch,
+        }).catch((err) => {
+          setSyncError(formatFriendlyFirebaseError(err));
+        });
+      };
+      if (options?.debounce) {
+        const key = `builtin-${id}`;
+        if (extrasDebounceRef.current[key]) {
+          window.clearTimeout(extrasDebounceRef.current[key]);
+        }
+        extrasDebounceRef.current[key] = window.setTimeout(persist, 900);
+      } else {
+        persist();
+      }
+    }
   }
 
   function handleRestoreBuiltinOverride(id: string) {
+    setSyncError(null);
     updatePrefs((prev) => {
       const nextOverrides = { ...prev.overrides };
       delete nextOverrides[id];
@@ -1485,13 +1904,24 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
         overrides: nextOverrides,
       };
     });
+    if (cloudUid) {
+      deleteCloudBuiltinOverride(cloudUid, id).catch((err) => {
+        setSyncError(formatFriendlyFirebaseError(err));
+      });
+    }
   }
 
   function handleRestoreAllDeletedBuiltins() {
+    setSyncError(null);
     updatePrefs((prev) => ({
       ...prev,
       deletedIds: [],
     }));
+    if (cloudUid) {
+      saveCloudDeletedIds(cloudUid, []).catch((err) => {
+        setSyncError(formatFriendlyFirebaseError(err));
+      });
+    }
   }
 
   return (
@@ -1547,6 +1977,123 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
           </div>
         </div>
 
+        {/* Firebase Cloud Sync Bar */}
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                isCloudReady
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {isCloudReady ? (
+                <Cloud className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <CloudOff className="w-4 h-4" aria-hidden="true" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900">
+                {isCloudReady
+                  ? `Respaldo activo en Firebase · ${user?.displayName || user?.email || 'Cuenta Google'}`
+                  : 'Guardado solo en este navegador (imágenes comprimidas)'}
+              </p>
+              <p className="text-xs text-slate-600">
+                {isCloudReady
+                  ? 'Tus etiquetas nuevas se optimizan y se sincronizan en Firestore en tu cuenta.'
+                  : 'Inicia sesión con Google para guardar tus etiquetas en Firebase y no perderlas ni llenar tu navegador.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isCloudReady ? (
+              <>
+                {localTemplatesForMigration.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleMigrateLocalToCloud}
+                    disabled={isMigratingLocal}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {isMigratingLocal ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isMigratingLocal
+                        ? 'Subiendo...'
+                        : `Subir locales (${localTemplatesForMigration.length})`}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={refreshFromSource}
+                  disabled={isSyncingCloud}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{isSyncingCloud ? 'Sincronizando...' : 'Actualizar'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={signOutUser}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Salir</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={signInWithGoogle}
+                disabled={isAuthenticating || !authReady}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {isAuthenticating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {isAuthenticating ? 'Conectando...' : 'Conectar con Google'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(authError || syncError) && (
+          <div className="flex items-center justify-between gap-3 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-4 py-3">
+            <span>{authError || syncError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                clearAuthError();
+                setSyncError(null);
+              }}
+              aria-label="Cerrar error"
+              className="text-rose-500 hover:text-rose-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {syncNotice && (
+          <div className="flex items-center gap-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5">
+            <Check className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+            <span>{syncNotice}</span>
+          </div>
+        )}
+
         {/* Inline Upload Form */}
         {showUploadForm && (
           <form
@@ -1559,7 +2106,9 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                   Agregar nueva plantilla con etiqueta y producto
                 </h3>
                 <p className="text-xs text-slate-600">
-                  La plantilla se guarda en tu navegador para que puedas filtrarla, editarla o generar PDF 12×18" cuando quieras.
+                  {isCloudReady
+                    ? 'Las imágenes se comprimen automáticamente y se guardan en Firebase Firestore.'
+                    : 'Las imágenes se comprimen automáticamente y se guardan en tu navegador (o inicia sesión con Google para guardarlas en Firebase).'}
                 </p>
               </div>
             </div>
@@ -1628,8 +2177,8 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                     </span>
                     <span className="block text-slate-500 mt-0.5">
                       {uploadLabelSrc
-                        ? `${uploadNaturalDims.w} × ${uploadNaturalDims.h} px detectados`
-                        : 'Esta imagen se acomodará en la planilla 12×18"'}
+                        ? `${uploadNaturalDims.w} × ${uploadNaturalDims.h} px · ${Math.max(1, Math.round(uploadLabelBytes / 1024))} KB optimizada`
+                        : 'PNG, JPG, WebP o SVG · Se optimiza automáticamente'}
                     </span>
                   </div>
                   <input
@@ -1674,7 +2223,9 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                       {uploadProductSrc ? 'Cambiar foto del producto' : 'Seleccionar foto del producto'}
                     </span>
                     <span className="block text-slate-500 mt-0.5">
-                      Se muestra como miniatura en el filtro y en la ficha de plantilla
+                      {uploadProductSrc
+                        ? `Lista · ${Math.max(1, Math.round(uploadProductBytes / 1024))} KB optimizada`
+                        : 'Se muestra como miniatura en el filtro y en la ficha de plantilla'}
                     </span>
                   </div>
                   <input
@@ -1688,10 +2239,10 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
             </div>
 
             {/* Size setup */}
-            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs font-semibold text-slate-800">
-                  Tamaño real de impresión de cada etiqueta (en pulgadas)
+                  Tamaño real de impresión de cada etiqueta (en cm)
                 </span>
                 <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
                   <input
@@ -1704,52 +2255,52 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-                <label className="block space-y-1 text-xs text-slate-600">
-                  <span>Ancho (pulg.)</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min={0.8}
-                    max={11}
-                    value={uploadWIn}
-                    onChange={(e) => handleUploadWChange(parseFloat(e.target.value))}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-mono text-sm text-slate-900 tabular-nums"
-                  />
-                </label>
-                <label className="block space-y-1 text-xs text-slate-600">
-                  <span>Alto (pulg.)</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min={0.6}
-                    max={16}
-                    value={uploadHIn}
-                    onChange={(e) => handleUploadHChange(parseFloat(e.target.value))}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-mono text-sm text-slate-900 tabular-nums"
-                  />
-                </label>
-                <div className="sm:col-span-2 flex flex-wrap gap-2">
-                  {[
-                    { label: '3.60" × 1.65" (50g)', w: 3.6, h: 1.65 },
-                    { label: '4.50" × 1.95" (100g)', w: 4.5, h: 1.95 },
-                    { label: '2.32" × 2.50" (Tubo)', w: 2.32, h: 2.5 },
-                  ].map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => {
-                        setUploadLockRatio(false);
-                        setUploadWIn(preset.w);
-                        setUploadHIn(preset.h);
-                      }}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+                <CmDimensionInput
+                  label="Ancho"
+                  valueIn={uploadWIn}
+                  minCm={MIN_LABEL_W_CM}
+                  maxCm={MAX_LABEL_W_CM}
+                  onChangeIn={handleUploadWChange}
+                  bgClass="bg-slate-50"
+                />
+                <CmDimensionInput
+                  label="Alto"
+                  valueIn={uploadHIn}
+                  minCm={MIN_LABEL_H_CM}
+                  maxCm={MAX_LABEL_H_CM}
+                  onChangeIn={handleUploadHChange}
+                  bgClass="bg-slate-50"
+                />
+                <div className="sm:col-span-2 space-y-1.5">
+                  <span className="block text-[11px] font-medium text-slate-500">
+                    Medidas rápidas
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { label: '9.1 × 4.2 cm (50g)', w: 3.6, h: 1.65 },
+                      { label: '11.4 × 5.0 cm (100g)', w: 4.5, h: 1.95 },
+                      { label: '5.9 × 6.4 cm (Tubo)', w: 2.32, h: 2.5 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setUploadLockRatio(false);
+                          setUploadWIn(preset.w);
+                          setUploadHIn(preset.h);
+                        }}
+                        className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+              <p className="text-[11px] text-slate-500">
+                Puedes borrar libremente, escribir con punto o coma, o ajustar con − / + (Shift + clic avanza 0.5 cm).
+              </p>
             </div>
 
             {/* Optional Caducidad & Barcode right at upload */}
@@ -1777,14 +2328,18 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
               </button>
               <button
                 type="submit"
-                disabled={isSavingUpload}
+                disabled={isSavingUpload || isProcessingImage}
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 rounded-lg cursor-pointer"
               >
                 <Check className="w-4 h-4" aria-hidden="true" />
                 <span>
-                  {isSavingUpload
-                    ? 'Guardando...'
-                    : 'Guardar plantilla y abrir en 12×18"'}
+                  {isProcessingImage
+                    ? 'Optimizando imagen...'
+                    : isSavingUpload
+                      ? isCloudReady
+                        ? 'Guardando en Firebase...'
+                        : 'Guardando...'
+                      : 'Guardar plantilla y abrir en 12×18"'}
                 </span>
               </button>
             </div>
@@ -1983,8 +2538,19 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                 onRemoveProduct={() =>
                   handleUpdateBuiltinOverride(activeTemplate.id, { productSrc: null })
                 }
+                onDimensionsChange={(labelWIn, labelHIn) =>
+                  handleUpdateBuiltinOverride(
+                    activeTemplate.id,
+                    { labelWIn, labelHIn },
+                    { debounce: true }
+                  )
+                }
                 onExtrasChange={(extras) =>
-                  handleUpdateBuiltinOverride(activeTemplate.id, { extras })
+                  handleUpdateBuiltinOverride(
+                    activeTemplate.id,
+                    { extras },
+                    { debounce: true }
+                  )
                 }
                 onDeleteTemplate={() => handleDeleteTemplate(activeTemplate)}
                 onOpenLightbox={onOpenLightbox}
@@ -2002,26 +2568,50 @@ export function TemplatesFilterStudio({ onOpenLightbox }: TemplatesFilterStudioP
                 initialHIn={activeTemplate.labelHIn}
                 initialExtras={activeTemplate.extras}
                 isCustom
-                onReplaceLabel={(labelSrc, labelWIn, labelHIn, naturalWidth, naturalHeight) =>
+                onReplaceLabel={(
+                  labelSrc,
+                  labelWIn,
+                  labelHIn,
+                  naturalWidth,
+                  naturalHeight,
+                  thumbDataUrl
+                ) =>
                   handleUpdateCustomTemplate(activeTemplate.id, {
                     labelSrc,
                     labelWIn,
                     labelHIn,
                     naturalWidth,
                     naturalHeight,
+                    ...(thumbDataUrl && !activeTemplate.productSrc
+                      ? { thumbDataUrl }
+                      : {}),
                   })
                 }
                 onRemoveLabel={() =>
                   handleUpdateCustomTemplate(activeTemplate.id, { labelSrc: null })
                 }
-                onReplaceProduct={(productSrc) =>
-                  handleUpdateCustomTemplate(activeTemplate.id, { productSrc })
+                onReplaceProduct={(productSrc, thumbDataUrl) =>
+                  handleUpdateCustomTemplate(activeTemplate.id, {
+                    productSrc,
+                    ...(thumbDataUrl ? { thumbDataUrl } : {}),
+                  })
                 }
                 onRemoveProduct={() =>
                   handleUpdateCustomTemplate(activeTemplate.id, { productSrc: null })
                 }
+                onDimensionsChange={(labelWIn, labelHIn) =>
+                  handleUpdateCustomTemplate(
+                    activeTemplate.id,
+                    { labelWIn, labelHIn },
+                    { debounce: true }
+                  )
+                }
                 onExtrasChange={(extras) =>
-                  handleUpdateCustomTemplate(activeTemplate.id, { extras })
+                  handleUpdateCustomTemplate(
+                    activeTemplate.id,
+                    { extras },
+                    { debounce: true }
+                  )
                 }
                 onDeleteTemplate={() => handleDeleteTemplate(activeTemplate)}
                 onOpenLightbox={onOpenLightbox}

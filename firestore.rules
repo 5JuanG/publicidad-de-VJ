@@ -1,0 +1,294 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOwnerIdField(val, userId) {
+      return val is string && val.size() > 0 && val.size() <= 128 && val.matches('^[a-zA-Z0-9_\\-]+$') && val == userId && val == request.auth.uid;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function parentTemplateExistsOrCreated(userId, templateId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/templates/$(templateId)) ||
+        existsAfter(/databases/$(database)/documents/users/$(userId)/templates/$(templateId));
+    }
+
+    function parentOverrideExistsOrCreated(userId, templateId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/builtinOverrides/$(templateId)) ||
+        existsAfter(/databases/$(database)/documents/users/$(userId)/builtinOverrides/$(templateId));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidExtras(extras) {
+      return extras is map &&
+        extras.keys().hasAll([
+          'showExpiry', 'expiryLabel', 'expiryValue', 'expiryBlankBox',
+          'expiryX', 'expiryY', 'expiryScale',
+          'showBarcode', 'barcodeValue', 'barcodeX', 'barcodeY', 'barcodeScale'
+        ]) &&
+        extras.keys().hasOnly([
+          'showExpiry', 'expiryLabel', 'expiryValue', 'expiryBlankBox',
+          'expiryX', 'expiryY', 'expiryScale',
+          'showBarcode', 'barcodeValue', 'barcodeX', 'barcodeY', 'barcodeScale'
+        ]) &&
+        extras.showExpiry is bool &&
+        extras.expiryLabel is string && extras.expiryLabel.size() <= 24 &&
+        extras.expiryValue is string && extras.expiryValue.size() <= 32 &&
+        extras.expiryBlankBox is bool &&
+        extras.expiryX is number && extras.expiryX >= 0 && extras.expiryX <= 100 &&
+        extras.expiryY is number && extras.expiryY >= 0 && extras.expiryY <= 100 &&
+        extras.expiryScale is number && extras.expiryScale >= 0.5 && extras.expiryScale <= 2.0 &&
+        extras.showBarcode is bool &&
+        extras.barcodeValue is string && extras.barcodeValue.size() <= 40 &&
+        extras.barcodeX is number && extras.barcodeX >= 0 && extras.barcodeX <= 100 &&
+        extras.barcodeY is number && extras.barcodeY >= 0 && extras.barcodeY <= 100 &&
+        extras.barcodeScale is number && extras.barcodeScale >= 0.5 && extras.barcodeScale <= 2.0;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt']) &&
+        isValidOwnerIdField(data.ownerId, userId) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomTemplate(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'subtitle', 'category',
+          'labelWIn', 'labelHIn', 'naturalWidth', 'naturalHeight',
+          'hasLabel', 'hasProduct', 'labelChunkCount', 'productChunkCount',
+          'thumbDataUrl', 'extras', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'subtitle', 'category',
+          'labelWIn', 'labelHIn', 'naturalWidth', 'naturalHeight',
+          'hasLabel', 'hasProduct', 'labelChunkCount', 'productChunkCount',
+          'thumbDataUrl', 'extras', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidOwnerIdField(data.ownerId, userId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.subtitle is string && data.subtitle.size() <= 240 &&
+        data.category is string && data.category == 'subidas' &&
+        data.labelWIn is number && data.labelWIn >= 0.5 && data.labelWIn <= 12 &&
+        data.labelHIn is number && data.labelHIn >= 0.5 && data.labelHIn <= 18 &&
+        data.naturalWidth is number && data.naturalWidth >= 1 && data.naturalWidth <= 20000 &&
+        data.naturalHeight is number && data.naturalHeight >= 1 && data.naturalHeight <= 20000 &&
+        data.hasLabel is bool &&
+        data.hasProduct is bool &&
+        data.labelChunkCount is number && data.labelChunkCount >= 0 && data.labelChunkCount <= 12 &&
+        data.productChunkCount is number && data.productChunkCount >= 0 && data.productChunkCount <= 8 &&
+        data.thumbDataUrl is string && data.thumbDataUrl.size() <= 32000 &&
+        isValidExtras(data.extras) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssetChunk(data, userId) {
+      return data.keys().hasAll(['ownerId', 'kind', 'index', 'total', 'mimeType', 'data', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'kind', 'index', 'total', 'mimeType', 'data', 'createdAt']) &&
+        isValidOwnerIdField(data.ownerId, userId) &&
+        data.kind is string && (data.kind == 'label' || data.kind == 'product') &&
+        data.index is number && data.index >= 0 && data.index <= 11 &&
+        data.total is number && data.total >= 1 && data.total <= 12 &&
+        data.index < data.total &&
+        data.mimeType is string && data.mimeType.size() <= 60 &&
+        data.data is string && data.data.size() > 0 && data.data.size() <= 250000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTemplatePreferences(data, userId) {
+      return data.keys().hasAll(['ownerId', 'deletedIds', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'deletedIds', 'updatedAt']) &&
+        isValidOwnerIdField(data.ownerId, userId) &&
+        data.deletedIds is list && data.deletedIds.size() <= 20 &&
+        (data.deletedIds.size() == 0 || (data.deletedIds[0] is string && data.deletedIds[0].size() <= 128)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBuiltinOverride(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'hasCustomLabel', 'labelRemoved', 'labelChunkCount',
+          'hasCustomProduct', 'productRemoved', 'productChunkCount',
+          'labelWIn', 'labelHIn', 'hasExtras', 'extras', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'hasCustomLabel', 'labelRemoved', 'labelChunkCount',
+          'hasCustomProduct', 'productRemoved', 'productChunkCount',
+          'labelWIn', 'labelHIn', 'hasExtras', 'extras', 'updatedAt'
+        ]) &&
+        isValidOwnerIdField(data.ownerId, userId) &&
+        data.hasCustomLabel is bool &&
+        data.labelRemoved is bool &&
+        data.labelChunkCount is number && data.labelChunkCount >= 0 && data.labelChunkCount <= 12 &&
+        data.hasCustomProduct is bool &&
+        data.productRemoved is bool &&
+        data.productChunkCount is number && data.productChunkCount >= 0 && data.productChunkCount <= 8 &&
+        data.labelWIn is number && data.labelWIn >= 0 && data.labelWIn <= 12 &&
+        data.labelHIn is number && data.labelHIn >= 0 && data.labelHIn <= 18 &&
+        data.hasExtras is bool &&
+        isValidExtras(data.extras) &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+
+      match /templates/{templateId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(templateId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(userId) && isValidId(templateId) &&
+          isValidCustomTemplate(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId) && isValidId(templateId) &&
+          isValidCustomTemplate(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'subtitle', 'labelWIn', 'labelHIn',
+              'naturalWidth', 'naturalHeight', 'hasLabel', 'hasProduct',
+              'labelChunkCount', 'productChunkCount', 'thumbDataUrl',
+              'extras', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(templateId) &&
+          existing().ownerId == request.auth.uid;
+
+        match /assets/{assetId} {
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(templateId) && isValidId(assetId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isOwner(userId) &&
+            isValidId(userId) && isValidId(templateId) && isValidId(assetId) &&
+            isValidAssetChunk(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            parentTemplateExistsOrCreated(userId, templateId);
+          allow update: if isOwner(userId) &&
+            isValidId(userId) && isValidId(templateId) && isValidId(assetId) &&
+            isValidAssetChunk(incoming(), userId) &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().kind == existing().kind &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['index', 'total', 'mimeType', 'data']) &&
+            parentTemplateExistsOrCreated(userId, templateId);
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(templateId) && isValidId(assetId) &&
+            existing().ownerId == request.auth.uid;
+        }
+      }
+
+      match /preferences/{prefId} {
+        allow get: if isOwner(userId) && isValidId(userId) && prefId == 'templates';
+        allow list: if false;
+        allow create: if isOwner(userId) &&
+          isValidId(userId) && prefId == 'templates' &&
+          isValidTemplatePreferences(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId) && prefId == 'templates' &&
+          isValidTemplatePreferences(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt']) &&
+          parentUserExists(userId);
+        allow delete: if false;
+      }
+
+      match /builtinOverrides/{templateId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(templateId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(userId) && isValidId(templateId) &&
+          isValidBuiltinOverride(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          parentUserExists(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId) && isValidId(templateId) &&
+          isValidBuiltinOverride(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'hasCustomLabel', 'labelRemoved', 'labelChunkCount',
+            'hasCustomProduct', 'productRemoved', 'productChunkCount',
+            'labelWIn', 'labelHIn', 'hasExtras', 'extras', 'updatedAt'
+          ]) &&
+          parentUserExists(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(templateId) &&
+          existing().ownerId == request.auth.uid;
+
+        match /assets/{assetId} {
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(templateId) && isValidId(assetId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isOwner(userId) &&
+            isValidId(userId) && isValidId(templateId) && isValidId(assetId) &&
+            isValidAssetChunk(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            parentOverrideExistsOrCreated(userId, templateId);
+          allow update: if isOwner(userId) &&
+            isValidId(userId) && isValidId(templateId) && isValidId(assetId) &&
+            isValidAssetChunk(incoming(), userId) &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().kind == existing().kind &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['index', 'total', 'mimeType', 'data']) &&
+            parentOverrideExistsOrCreated(userId, templateId);
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(templateId) && isValidId(assetId) &&
+            existing().ownerId == request.auth.uid;
+        }
+      }
+    }
+  }
+}
